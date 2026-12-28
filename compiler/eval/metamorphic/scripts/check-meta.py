@@ -27,6 +27,30 @@ WHAT IS GRADED, AND WHY EACH ONE IS AN INVARIANT RATHER THAN A READING
     `off-axis-landing` and is exit 2, because either the classification or the
     discriminator is wrong and either way it is a finding about the instrument.
 
+  * THE SURVIVAL AXIS WAS EXPRESSED SOMEWHERE IN THE SET SWEPT. Only R2b asks the
+    instrument to tell a loss from a survival, and that is the discrimination this
+    whole lane exists to make. At -O0 nothing is folded, so every R2b cell reads
+    PRESENT->PRESENT, every one of them grades `not-expressed`, and a sweep of a
+    results directory holding only the -O0 document exits 0 -- which is also what
+    a sweep would do for an extractor that had been made incapable of ever
+    reporting a loss. The R2a and R2c cells still `pass` there, because they are
+    source deletions and say nothing about the optimiser; that is what makes this
+    green so convincing. So when the set swept contains no R2b cell that moved, it
+    is exit 3 naming the rule, not 0.
+
+    It is exit 3 and not exit 2 because nothing was falsified: the run simply never
+    asked the question. It is the same finding, one layer out, as the cross-vendor
+    rule below -- an unreadable comparison with no readable comparison of the same
+    shape beside it -- and it carries the same code for the same reason.
+
+    THIS FENCE GUARDS THE SWEEP ONLY. Grading a named document is a legitimate act:
+    it is what the -O0-only demonstrations do and what scripts/falsify-meta.py does
+    on every corruption, and a fence that fired there would make the falsifier's
+    own baseline unclean. `scripts/check-battery.py` draws the line in the same
+    place and says so at its `if not argv`, for the same reason. `not-expressed` at
+    -O0 beside `pass` at -O2 remains the expected shape of this lane, and a sweep
+    that holds both documents satisfies this rule without anything else changing.
+
   * NO TOTAL ORDER ON THE SIX STATES. Only R2b is graded on the two-point survival
     axis PRESENT > LOST. R2a lands on ABSENT, R2c lands on NOT_APPLICABLE, and the
     forbidden polarity has no survival axis at all -- so `survivalAxisGraded` must
@@ -53,6 +77,21 @@ WHAT IS GRADED, AND WHY EACH ONE IS AN INVARIANT RATHER THAN A READING
     declared absence has been deleted reads as a document about three shapes, and
     "we do not measure this" silently becoming "there was never a fourth shape" is
     the failure the lane status exists to prevent.
+
+    Corrected 2026-12-07: the paragraph above described the dominance lane until
+    the IR observer gained ir.dominating-call that day. The lane is now MEASURED
+    and emits cells, so what is held for it is what is held for every measured
+    lane: present, its status the catalogue's, and a non-zero cell count. The
+    emitsCells-false branch below is kept, worded for whichever lane uses it
+    next; today no lane does.
+
+  * A DOMINANCE CELL'S NEGATIVE CONTROL, added 2026-12-07. ir.dominating-call
+    carries a second control, a unit whose use must read NOT dominated, and it
+    is the only thing that catches a query answering "dominates" too often. On
+    every dominance side that produced a record, the negative control the RECORD
+    names must be the one the catalogue declares, and a side whose measurement is
+    OK must carry negativeControlHeld true. Both are exit 2: the document's own
+    fields fail.
 
   * THE CROSS-VENDOR AGREEMENT WORDS, RE-DERIVED. `vendor-unreadable` is never
     folded into `vendors-split`; a split is data and never exit 2, because two
@@ -84,8 +123,9 @@ Exit codes follow interfaces.md section 7:
   3  a document could not be looked at, or a cell could not be graded: a missing
      document, an unknown schemaVersion, a digest that does not recompute, a
      catalogue that has moved since the run, a side that produced no reading, a
-     base that was not at its declared origin, or an invariance over a base that
-     never established the property
+     base that was not at its declared origin, an invariance over a base that
+     never established the property, or a SWEEP in which no R2b cell moved, so
+     nothing in it asked the instrument to tell a loss from a survival
 
 2 outranks 3 when both are present, and both are printed. A falsified invariant is
 a positive finding about the instrument; an ungradeable cell is an absence, and
@@ -322,6 +362,35 @@ def grade_cell(cell, op):
                       % (origin, target, mutant))
 
 
+def survival_axis_movers(grades, cat):
+    """The R2b operators that actually moved along their edge in one document.
+
+    R2b is the only class on the two-point survival axis, so this is the set of
+    cells in which the instrument was asked to tell PRESENT from LOST and said
+    LOST. Everything else in the document -- an R1 that stayed put, an R2a source
+    deletion that landed on ABSENT, an R2c that landed on NOT_APPLICABLE -- passes
+    identically for an extractor that can no longer report a loss at all.
+
+    Taken from the CATALOGUE's class field, never from the document's
+    `survivalAxisGraded`, which is a copy the grader has just finished checking
+    rather than the thing it is checked against.
+    """
+    classes = {op["operatorId"]: op.get("class") for op in cat["operators"]}
+    return sorted(op_id for op_id, (word, _detail) in grades.items()
+                  if classes.get(op_id) == "R2b" and word == PASS)
+
+
+def graded_r2b_operators(cat):
+    """Every R2b operator the catalogue declares AND grades.
+
+    Empty is a real answer: a catalogue with no graded R2b operator has no survival
+    axis to express, and the fence below says nothing about such a run rather than
+    refusing every sweep of it.
+    """
+    return sorted(op["operatorId"] for op in cat["operators"]
+                  if op.get("class") == "R2b" and op.get("graded"))
+
+
 def rederive_agreement(cmp_row):
     """The three words, recomputed from the per-vendor readings the document
     carries. The builder computed them too; a disagreement between the two is the
@@ -416,7 +485,12 @@ def grade(name, doc, cat):
                 # as NOT_OBSERVED). A side whose control fell must say `false`, or a
                 # consumer prints the wrong removal reason -- fragility.mjs records
                 # that merging the two misstated 16 of 20 removals in a real envelope.
-                fell = side.get("controlEffectPost") == 0 and side.get("controlEffectPre") not in (None, 0)
+                # A dominance side whose NEGATIVE control fell is a measured control
+                # that failed too (2026-12-07): control.held is the conjunction of
+                # two halves, and the counts above describe only the positive one.
+                fell = ((side.get("controlEffectPost") == 0
+                         and side.get("controlEffectPre") not in (None, 0))
+                        or side.get("negativeControlHeld") is False)
                 wanted = False if fell else None
                 if side.get("controlHeld") is not wanted:
                     problems.append(
@@ -425,8 +499,11 @@ def grade(name, doc, cat):
                         "failed; null means none was measured, and the exclusion reason a "
                         "consumer prints depends on which."
                         % (name, op_id, side_name, meas,
-                           "fell (%s -> %s)" % (side.get("controlEffectPre"),
-                                                side.get("controlEffectPost"))
+                           ("fell (%s -> %s%s)" % (side.get("controlEffectPre"),
+                                                   side.get("controlEffectPost"),
+                                                   ", negative half fell"
+                                                   if side.get("negativeControlHeld") is False
+                                                   else ""))
                            if fell else "made no claim",
                            side.get("controlHeld"), wanted))
                 if side.get("completesTheCheck") is not False:
@@ -435,6 +512,30 @@ def grade(name, doc, cat):
                         "section 3.1 requires false"
                         % (name, op_id, side_name, meas,
                            side.get("completesTheCheck")))
+
+        # ir.dominating-call's negative control, on both sides (2026-12-07). See
+        # the header. Only a side that carries the field was read from a record;
+        # one without it produced no reading and is the pairing rule's business.
+        if op.get("extractor") == "ir.dominating-call":
+            want_neg = op.get("negativeControl")
+            for side_name in ("base", "mutant"):
+                side = cell.get(side_name) or {}
+                if "negativeControlUnit" not in side:
+                    continue
+                if side.get("negativeControlUnit") != want_neg:
+                    problems.append(
+                        "%s %s/%s: the record names %r as its negative control and the "
+                        "catalogue declares %r. This side is a reading of some other "
+                        "apparatus." % (name, op_id, side_name,
+                                        side.get("negativeControlUnit"), want_neg))
+                if (side.get("measurement") == "OK"
+                        and side.get("negativeControlHeld") is not True):
+                    problems.append(
+                        "%s %s/%s: measurement OK and negativeControlHeld is %r. The "
+                        "negative half of survive.input-validation's controlRule did not "
+                        "hold, so a query that answers 'dominates' too often is not ruled "
+                        "out and this side is not data."
+                        % (name, op_id, side_name, side.get("negativeControlHeld")))
 
         # The document's own arithmetic, recomputed.
         readable = ((cell.get("base") or {}).get("measurement") == "OK"
@@ -555,6 +656,9 @@ def grade(name, doc, cat):
                 "in this document" % (name, lane.get("laneId")))
 
     # --- the lane-level declared absences are part of the document -------------
+    # (And, since 2026-12-07 when the dominance lane became MEASURED, the only
+    # check here that applies to it is the measured-lane branch at the bottom:
+    # present, status as declared, cellsEmitted > 0.)
     lanes_by_id = {l.get("laneId"): l for l in doc["lanes"]}
     for lane in cat["lanes"]:
         got_lane = lanes_by_id.get(lane["laneId"])
@@ -694,6 +798,13 @@ def print_table(name, doc, cat, grades):
         counts[word] = counts.get(word, 0) + 1
     print("grades: " + ", ".join("%s=%d" % kv for kv in sorted(counts.items())))
 
+    movers = survival_axis_movers(grades, cat)
+    declared = graded_r2b_operators(cat)
+    print("survival axis: %d of %d graded R2b operator(s) moved%s"
+          % (len(movers), len(declared),
+             (" -- " + ", ".join(movers)) if movers
+             else " -- nothing in this document told a loss from a survival"))
+
     cross = doc.get("crossVendor") or {}
     print("cross-vendor %s: %s"
           % (cross.get("status"),
@@ -755,6 +866,7 @@ def main(argv):
 
     problems = []
     graded = 0
+    movers = set()
     for path in paths:
         name = os.path.basename(path)
         doc, why = load(path, catalogue_sha)
@@ -765,9 +877,31 @@ def main(argv):
         print_table(name, doc, cat, grades)
         problems.extend(p)
         ungradeable.extend(u)
+        movers.update(survival_axis_movers(grades, cat))
         graded += 1
 
     print("%d document(s) graded of %d found." % (graded, len(paths)))
+
+    # --- the survival axis, over the whole set swept --------------------------
+    #
+    # Skipped when the caller named documents: grading one on purpose is what the
+    # -O0-only demonstrations do and what falsify-meta.py does on every corruption,
+    # and a fence that fired there would make that harness's own baseline unclean
+    # and every refusal below it meaningless. check-battery.py's whole-set fence is
+    # drawn in exactly the same place and says so at its own `if not argv`.
+    declared_r2b = graded_r2b_operators(cat)
+    if not argv and graded and declared_r2b and not movers:
+        ungradeable.append(
+            "no cell on the survival axis moved anywhere in the %d document(s) swept. The "
+            "catalogue grades %d R2b operator(s) (%s) and every one of them is `not-expressed` "
+            "here, so nothing in this set ever asked the instrument to tell PRESENT from LOST -- "
+            "which is what the lane is for. The R1 cells that stayed put and the R2a/R2c cells "
+            "that moved are exactly what an extractor incapable of ever reporting a loss would "
+            "also produce, so they do not stand in for it. This is the shape of a sweep of a "
+            "results directory holding only the -O0 run: at -O0 nothing is folded and every R2b "
+            "cell reads PRESENT->PRESENT. Measure and assemble a level at which the optimiser "
+            "folds -- the lane's own README runs O0 and O2 -- and grade both."
+            % (graded, len(declared_r2b), ", ".join(declared_r2b)))
 
     if problems:
         print("\n%d disagreement(s):" % len(problems), file=sys.stderr)

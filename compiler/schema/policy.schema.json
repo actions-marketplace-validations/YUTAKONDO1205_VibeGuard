@@ -102,9 +102,9 @@
             }
           },
           "observeAt": {
-            "description": "Checkpoints at which this property is examined. A property with no reachable checkpoint is exit 3, not a pass.",
+            "description": "Checkpoints at which this property is examined. A property with no reachable checkpoint is exit 3, not a pass. The list is held identical, in order, to definitions.checkpoint in observation.schema.json by observation-schema.test.mjs -- a policy that could ask for a checkpoint no record can name, or the other way round, is a vocabulary split down the middle. `process` was added 2026-09-12 by user adjudication and is last because it is not a compile-pipeline point: it names an observation taken from a process that is RUNNING the linked image, read from outside it at a defined instant, rather than a file read on the way from a command line to an artefact. Asking for it commits the build to executing what it produced, which no other entry in this list does. The reasoning is written out once, in observation.schema.json definitions.checkpoint, rather than twice.",
             "type": "array",
-            "items": { "enum": ["invocation", "ast", "pre-opt-ir", "after-pass", "object", "linked", "artifact"] }
+            "items": { "enum": ["invocation", "ast", "pre-opt-ir", "after-pass", "object", "linked", "artifact", "process"] }
           }
         }
       }
@@ -117,7 +117,40 @@
         "allowedObjects": { "type": "array", "items": { "type": "string" } },
         "allowedLibraries": { "type": "array", "items": { "type": "string" } },
         "allowedLinkers": { "type": "array", "items": { "type": "string" } },
-        "forbidLinkerScripts": { "type": "boolean", "default": true }
+        "forbidLinkerScripts": { "type": "boolean", "default": true },
+        "symbolProviders": {
+          "description": "Which input may define a named symbol. Each rule names symbols and the inputs approved to provide them; every definition of a named symbol in the link map is attributed to the object or archive member that provided it and compared with `providers`, by the same exact / glob / basename match allowedObjects uses, an archive member also matching through its archive. A definition from any other input is VG-LINK-012, even when that input is itself authorised by allowedObjects -- an object may be linked in and still not be the place a cryptographic routine is allowed to come from. `control` is a symbol whose provider is known: when the map attributes no definition of it, or attributes one to another input, the rule is BROKEN and exits 3 rather than reporting the link clean. Added for origin.crypto-implementation (compiler/link-wrapper).",
+          "type": "array",
+          "items": { "$ref": "#/definitions/symbolProviderRule" }
+        },
+        "generatedObjects": {
+          "description": "Objects built from generated source, each with the digest recorded when it was generated, the generator that produced it and the digest of the input it was produced from. The link wrapper compares the digest of the object the link opened with the recorded one; a mismatch is VG-LINK-013 and names the definitions the map attributes to that object. `generator` and `inputSha256` are carried into the record and NOT verified here: that the recorded generator, given the recorded input, produced these bytes is the record's claim, and checking it belongs to whatever wrote the record. `control` is a symbol defined by one of the recorded objects, whose digest is expected to match. Added for origin.generated-code (compiler/link-wrapper).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["objects", "control"],
+          "properties": {
+            "objects": { "type": "array", "items": { "$ref": "#/definitions/generatedObject" } },
+            "control": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["symbol", "object"],
+              "properties": {
+                "symbol": { "type": "string" },
+                "object": { "type": "string", "description": "Must equal the `object` of one entry in `objects`." }
+              }
+            }
+          }
+        },
+        "pinnedLibraries": {
+          "description": "Digests of files the link opens, keyed by basename. Every file the linker's own input trace names -- an object, a shared library, or the archive an extracted member came out of -- whose basename equals a pin's `name` is digested and compared, wherever it was found: a file with the pinned name and different bytes is VG-LINK-014, and so is the same name resolved from a search directory the command line does not mention. A pin that no opened file matches is exit 3, not a pass. `control` names one pin whose digest is expected to match, so a digest step that returned nothing reads BROKEN rather than clean. Added for origin.external-library (compiler/link-wrapper).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["pins", "control"],
+          "properties": {
+            "pins": { "type": "array", "items": { "$ref": "#/definitions/libraryPin" } },
+            "control": { "type": "string", "description": "Must equal the `name` of one entry in `pins`." }
+          }
+        }
       }
     },
 
@@ -146,7 +179,44 @@
           "type": "array",
           "items": { "type": "string" }
         },
-        "allowedDynamicDependencies": { "type": "array", "items": { "type": "string" } }
+        "allowedDynamicDependencies": { "type": "array", "items": { "type": "string" } },
+        "expectStrings": {
+          "description": "Literal byte sequences that MUST be present in the artefact: the controls of the forbidStrings scan. compiler/elf-verifier/artefact-require.mjs refuses a scan that forbids something and expects nothing (exit 3), because without a control a scan that read nothing reads as clean. Added 2026-12-11; see interfaceExtensionsRequested.policyArtifactKeys in properties.json.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "stackProtector": {
+          "description": "Decides stack-protector from call sites in the image. controls: functions that certainly qualify for the protector, without which it is not decided at all. subjects: further functions the policy says must carry it. Read by compiler/elf-verifier/lib/configured.mjs. Added 2026-12-11.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "controls": { "type": "array", "items": { "type": "string" } },
+            "subjects": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "sanitizers": {
+          "description": "Sanitizers the image must or must not carry, decided from call sites and runtime libraries, with controls (functions the required sanitizers certainly instrument) and subjects. The names are not enumerated here on purpose: a name the reader does not know is its own answer (exit 3, 'not a sanitizer this reader knows'), and enumerating them here would turn the same policy into exit 4 at the driver and exit 3 at the reader. Added 2026-12-11.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "require": { "type": "array", "items": { "type": "string" } },
+            "forbid": { "type": "array", "items": { "type": "string" } },
+            "controls": { "type": "array", "items": { "type": "string" } },
+            "subjects": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "toolchain": {
+          "description": "What the image says about the toolchain that made it: machine (name or e_machine number), ELF class, byte order, whether an LTO witness is present, and the linkers allowed. GNU ld leaves no mark in the image, so allowedLinkers can refuse a bfd link only as undecided, never confirm one; and an absent LTO witness decides nothing. link.allowedLinkers is compared with the image only when this key is present. Added 2026-12-11.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "machine": { "type": ["string", "integer"] },
+            "elfClass": { "enum": [32, 64] },
+            "byteOrder": { "enum": ["lsb", "msb"] },
+            "lto": { "enum": ["present", "absent"] },
+            "allowedLinkers": { "type": "array", "items": { "type": "string" } }
+          }
+        }
       }
     },
 
@@ -194,6 +264,60 @@
         "name": {
           "type": "string",
           "description": "Basename as loaded. Matching on the name alone is not enough — a file with this name and different bytes is a different plugin, which is why the digest is required rather than optional."
+        },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "symbolProviderRule": {
+      "type": "object",
+      "required": ["symbols", "providers", "control"],
+      "additionalProperties": false,
+      "properties": {
+        "symbols": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Exact symbol names as the link map prints them. No globs. An empty list is refused: a rule that names no symbol cannot fail."
+        },
+        "providers": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Input refs (compiler/link-wrapper/README.md, Paths in the record) approved to define the symbols. An empty list is an explicit decision that no input is approved."
+        },
+        "control": {
+          "type": "object",
+          "required": ["symbol", "provider"],
+          "additionalProperties": false,
+          "properties": {
+            "symbol": { "type": "string" },
+            "provider": { "type": "string" }
+          }
+        }
+      }
+    },
+    "generatedObject": {
+      "type": "object",
+      "required": ["object", "sha256", "generator", "inputSha256"],
+      "additionalProperties": false,
+      "properties": {
+        "object": {
+          "type": "string",
+          "pattern": "^[^*?]+$",
+          "description": "The object's ref, relative to the link root. No globs: one recorded digest describes one file."
+        },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "generator": { "type": "string" },
+        "inputSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "libraryPin": {
+      "type": "object",
+      "required": ["name", "sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[^/\\\\]+$",
+          "description": "Basename of a file the link opens, never a path. A path would let a file with the same name in another directory fall outside the comparison; a basename takes every file of that name, wherever the search found it. Two pins may share a name, and then either digest is accepted."
         },
         "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
       }

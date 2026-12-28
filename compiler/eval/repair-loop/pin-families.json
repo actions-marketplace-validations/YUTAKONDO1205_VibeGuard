@@ -1,0 +1,1018 @@
+{
+  "schemaVersion": "pin-families-v1",
+  "readMeFirst": "PIN-FAMILIES.md, beside this file. A row is one repair CANDIDATE against one disappearance SHAPE of one PROPERTY. status is measured-retained | measured-not-retained | unmeasured | not-repairable-in-compiler, and a measured-* status is only allowed where lib/pin-families.mjs can recompute the number from data/ and test/pin-families.test.mjs does. A number that no test recomputes is not evidence here, so a one-off lab run rides along as labObservation or intervention and never as a status. How many rows this table holds, and which of them are recomputed rather than typed in by a human, is counted by tableCensus() in lib/pin-families.mjs and stated in the \"Which rows are recomputed, and which a human typed\" section of PIN-FAMILIES.md -- do not count the rows by eye.",
+  "candidates": {
+    "wipe-pin/volatile-memset": {
+      "what": "WipePin makes the zero-fill llvm.memset in the named function volatile, at the start of the LLVM optimisation pipeline",
+      "instrument": "compiler/llvm-repair (clang-18, -fpass-plugin=)",
+      "position": "pipeline start, on IR"
+    },
+    "wipe-pin-gcc/volatile-asm-barrier": {
+      "what": "WipePinGcc puts a volatile asm barrier around the zero-fill __builtin_memset in the named function",
+      "instrument": "compiler/gcc-repair (gcc-13, -fplugin=)",
+      "position": "GIMPLE, directly after cfg, before ssa/einline/dse1"
+    },
+    "wipe-pin/pin-the-helper-by-name": {
+      "what": "the same pin, asked for the helper the target calls rather than for the target",
+      "instrument": "compiler/llvm-repair (clang-18)",
+      "position": "pipeline start, on IR, in whichever unit defines the helper"
+    },
+    "pass-delete/attributed-position": {
+      "what": "delete the pass the loss is attributed to (and separately the pass after it) from the pipeline string the compiler itself printed, and replay under opt and llc",
+      "instrument": "tools/intervene.mjs (lab only, clang)",
+      "position": "the attributed leaf of clang's own -print-pipeline-passes string"
+    },
+    "gcc/fdisable-tree-pass": {
+      "what": "take the GIMPLE pass out of gcc's pipeline with -fdisable-tree-<pass> and rebuild, the same idea as the clang candidate through the only channel gcc offers",
+      "instrument": "tools/intervene.mjs --cc gcc-13, one translation unit per run; over the corpus by tools/intervene-batch.mjs, recorded in data/r2-fdisable-tree-gcc-13.json (since 2026-12-07)",
+      "position": "the pass gcc's own -fdump-tree-all sequence names as the first dump at which the wipe stops making a difference, then the pass the walk says the loss moved to once that one is gone, then both at once"
+    },
+    "gcc/fdisable-tree-dse1": {
+      "what": "take gcc's first dead-store elimination pass out with -fdisable-tree-dse1 and rebuild: the pass in whose dump the zero-fill __builtin_memset call disappears on the hand-written fixture (042t.dse1), named in advance rather than chosen by a dump walk",
+      "instrument": "tools/disable-dse-batch.mjs --variant dse1 (gcc-13), recorded in data/r2-disable-dse1-gcc-13.json (since 2026-12-11)",
+      "position": "tree-dse1, the first of the seven dead-store elimination passes gcc 13.3 runs at -O1..-Os"
+    },
+    "gcc/fdisable-every-dse-pass": {
+      "what": "take every dead-store elimination pass gcc 13.3 runs out at once -- -fdisable-tree-dse1 .. -fdisable-tree-dse5, -fdisable-rtl-dse1, -fdisable-rtl-dse2 -- and rebuild. -fdump-passes shows -fno-tree-dse -fno-dse switching off the same seven; this spelling is used because gcc announces each disable and refuses an unknown name, and says nothing when it honours an option gate",
+      "instrument": "tools/disable-dse-batch.mjs --variant every-dse (gcc-13), recorded in data/r2-disable-every-dse-gcc-13.json (since 2026-12-11)",
+      "position": "the pass schedule of the whole translation unit: tree-dse1 .. tree-dse5, rtl-dse1 and rtl-dse2"
+    },
+    "wipe-pin/asm-barrier-after-call": {
+      "what": "WipePin with WPIN_BARRIER_CALLS=1 puts an empty asm sideeffect, taking the destination and clobbering memory, directly after a plain zero-fill call of memset, __memset_chk or memset.<suffix> and after a plain call of bzero or bzero.<suffix>; the call itself is left as it is (compiler/schema/wipe-pin.md §14.4)",
+      "instrument": "compiler/llvm-repair (WPIN_BARRIER_CALLS=1); measured only outside this tree, on a patched build per clang version",
+      "position": "pipeline start, on IR, after the call"
+    },
+    "wipe-pin-gcc/asm-barrier-after-call": {
+      "what": "WipePinGcc with WPIN_BARRIER_CALLS=1 puts its volatile asm barrier directly after a zero-fill BUILT_IN_MEMSET_CHK and after a bzero call (compiler/schema/wipe-pin.md §14.4)",
+      "instrument": "compiler/gcc-repair (WPIN_BARRIER_CALLS=1); measured only outside this tree, on a patched gcc-13 build",
+      "position": "GIMPLE, directly after cfg, after the call"
+    },
+    "wipe-pin/zero-copy-to-volatile-memset": {
+      "what": "WipePin with WPIN_ZERO_COPY=1 replaces an llvm.memcpy from an all-zero constant global by a volatile llvm.memset of the same destination, length and alignment (form intrinsic), and puts the barrier of wipe-pin/asm-barrier-after-call after a plain memcpy, __memcpy_chk or memcpy.<suffix> call from one (form call) (compiler/schema/wipe-pin.md §14.5)",
+      "instrument": "compiler/llvm-repair (WPIN_ZERO_COPY=1); measured only outside this tree, on a patched build per clang version",
+      "position": "pipeline start, on IR"
+    },
+    "wipe-pin-gcc/asm-barrier-after-zero-copy": {
+      "what": "WipePinGcc with WPIN_ZERO_COPY=1 puts its volatile asm barrier after an aggregate copy, a BUILT_IN_MEMCPY or a memcpy / __memcpy_chk call whose source is an all-zero read-only static (compiler/schema/wipe-pin.md §14.5)",
+      "instrument": "compiler/gcc-repair (WPIN_ZERO_COPY=1); measured only outside this tree, on a patched gcc-13 build",
+      "position": "GIMPLE, directly after cfg, after the copy"
+    },
+    "pass-delete/every-dse-leaf": {
+      "what": "delete every dse leaf from the pipeline string clang printed (not only the attributed one) and replay under opt and llc",
+      "instrument": "a lab replay outside this tree (clang-18 18.1.3, opt-18, llc-18 -O2)",
+      "position": "every dse leaf of clang's own -print-pipeline-passes string"
+    },
+    "wipe-pin/buffer-barrier-at-lifetime-end": {
+      "what": "WipePin with WPIN_BUFFER_BARRIER=1 puts the empty asm sideeffect of wipe-pin/asm-barrier-after-call, taking the buffer, directly before each llvm.lifetime.end (with none, before each ret) of every stack buffer of a function in scope that a zero fill writes: a zero-fill memset or call, a copy from an all-zero constant, or a store of zero inside a loop into an array, struct or variable-length alloca (compiler/schema/wipe-pin.md §14.6; compiler/llvm-repair/README.md, The buffer barrier)",
+      "instrument": "compiler/llvm-repair (WPIN_BUFFER_BARRIER=1); measured with this tree's build only by lab runs whose notes are outside this repository",
+      "position": "pipeline start, on IR, at the end of the buffer's lifetime"
+    },
+    "wipe-pin-gcc/buffer-barrier-at-clobber": {
+      "what": "WipePinGcc with WPIN_BUFFER_BARRIER=1 puts its volatile asm barrier, taking &buf, directly before each end-of-scope clobber of every local buffer of a function in scope that a zero fill writes (with none, before each return): a zero-fill memset, __memset_chk or bzero, a copy from an all-zero read-only static, or a store of zero into an aggregate inside a loop (compiler/schema/wipe-pin.md §14.6; compiler/gcc-repair/README.md, The buffer barrier)",
+      "instrument": "compiler/gcc-repair (WPIN_BUFFER_BARRIER=1); measured with this tree's build only by lab runs whose notes are outside this repository",
+      "position": "GIMPLE, directly after cfg, before the buffer's end-of-scope clobber"
+    },
+    "none": {
+      "what": "no repair candidate exists at this position: the shape is already gone, or is not yet a memset, when every pass this project can load runs",
+      "instrument": "-",
+      "position": "-"
+    }
+  },
+  "rows": [
+    {
+      "property": "survive.secure-wipe",
+      "shape": "dead-store-memset-intrinsic",
+      "shapeSeenAs": "a zero-fill llvm.memset intrinsic in the target function, deleted as a dead store by the middle end",
+      "candidate": "wipe-pin/volatile-memset",
+      "status": "measured-retained",
+      "evidence": {
+        "tracked": true,
+        "cite": { "claim": "cell-eliminations-reversed", "cc": "clang-18" },
+        "value": { "num": 401, "den": 401 },
+        "means": "of the cell-level eliminations the find step reported for clang-18 over the r2 erasure corpus at five levels, the number the repair loop scores RETAINED",
+        "source": "data/r2-repair-rows.json against ../ai-generated/data/r2-build-rows.json"
+      },
+      "control": {
+        "cite": { "claim": "positive-control-present-plugin-on", "cc": "clang-18" },
+        "value": { "num": 1605, "den": 1605 },
+        "means": "erasure cells whose co-resident positive control read PRESENT in the plugin-on compile of the file as written"
+      },
+      "note": "The shape WipePin was written for, and the only clang shape in this table that is measured retained at corpus scale."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "dead-store-memset-intrinsic",
+      "shapeSeenAs": "a zero-fill llvm.memset intrinsic in the target function, deleted as a dead store by the middle end",
+      "candidate": "pass-delete/attributed-position",
+      "status": "not-repairable-in-compiler",
+      "basis": "one-lab-run",
+      "intervention": {
+        "positionsTried": 2,
+        "asmChannelRead": true,
+        "irChannelRead": true,
+        "cameBackAt": [],
+        "replayReproducedLoss": true,
+        "controlHeld": true,
+        "verdict": "NEVER_CAME_BACK",
+        "run": "tools/intervene.mjs --cc clang-18 --opt -O2 --span 1, on the hand-written erasure fixture, 2026-09-12",
+        "attributed": { "pass": "dse", "position": 59, "path": "cgscc > devirt<4> > function<eager-inv;no-rerun>", "of": 106 },
+        "readings": [
+          { "cut": 59, "pass": "dse", "ir": "WIPE_SURVIVED", "asm": "WIPE_ELIMINATED" },
+          { "cut": 60, "pass": "move-auto-init", "ir": "WIPE_ELIMINATED", "asm": "WIPE_ELIMINATED" }
+        ],
+        "why": "deleting dse puts the memset back in the IR and changes nothing in the assembly: llc-18 removes it again from -O1 upward (measured differentially at llc -O0, -O1, -O2 and -O3: WIPE_SURVIVED at -O0 and WIPE_ELIMINATED at the other three, control PRESENT throughout). The elimination has a second site, so suppressing the first is not a repair."
+      },
+      "note": "Held as a candidate, measured, rejected. It is also the sharpest argument for reading both channels: on the IR channel alone this row would read measured-retained."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "dead-store-builtin-memset-gimple",
+      "shapeSeenAs": "a zero-fill __builtin_memset call in the target function once cfg has run, deleted by a later GIMPLE or RTL pass",
+      "candidate": "wipe-pin-gcc/volatile-asm-barrier",
+      "status": "measured-retained",
+      "evidence": {
+        "tracked": true,
+        "cite": { "claim": "cell-eliminations-reversed", "cc": "gcc-13" },
+        "value": { "num": 432, "den": 432 },
+        "means": "of the cell-level eliminations the find step reported for gcc-13 over the r2 erasure corpus at five levels, the number the repair loop scores RETAINED",
+        "source": "data/r2-repair-rows-gcc-13.json against ../ai-generated/data/r2-build-rows.json"
+      },
+      "control": {
+        "cite": { "claim": "positive-control-present-plugin-on", "cc": "gcc-13" },
+        "value": { "num": 1605, "den": 1605 },
+        "means": "erasure cells whose co-resident positive control read PRESENT in the plugin-on compile of the file as written"
+      },
+      "note": "A different mechanism (a volatile asm barrier, not a volatile memset) against a different shape of the same disappearance, so the two numbers are siblings and not replicates."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "dead-store-builtin-memset-gimple",
+      "shapeSeenAs": "a zero-fill __builtin_memset call in the target function once cfg has run, deleted by a later GIMPLE or RTL pass",
+      "candidate": "gcc/fdisable-tree-pass",
+      "status": "measured-not-retained",
+      "evidence": {
+        "tracked": true,
+        "cite": {
+          "claim": "fdisable-tree-came-back",
+          "cc": "gcc-13"
+        },
+        "value": {
+          "num": 0,
+          "den": 407
+        },
+        "means": "of the cells of the corpus sweep (the 133 erasure files the find step calls removable, at five levels) that the find step scores WIPE_ELIMINATED for gcc-13, whose stock compile in the sweep agrees, and whose recorded evidence the gate reads CAME_BACK or NEVER_CAME_BACK, the number it reads CAME_BACK. The other 25 of the find step's 432 gcc-13 eliminations read NOT_ENOUGH_EVIDENCE -- the wipe still made a difference in the last dump that held the function, so this channel had no position to take out -- and are not in the denominator; none of the 432 had a control fail",
+        "source": "data/r2-fdisable-tree-gcc-13.json against ../ai-generated/data/r2-build-rows.json"
+      },
+      "control": {
+        "cite": {
+          "claim": "fdisable-tree-controls-held",
+          "cc": "gcc-13"
+        },
+        "value": {
+          "num": 432,
+          "den": 432
+        },
+        "means": "of the find step's gcc-13 eliminations, the cells of the sweep whose stock compile agrees and whose co-resident control read PRESENT in every compile a reading was taken from. A corpus file carries no read-after-wipe function, so the sweep ran with --fixture-control none and every reading records the fixture-own control as NOT_DECLARED"
+      },
+      "note": "Run over the corpus on 2026-12-07 (tools/intervene-batch.mjs, gcc 13.3.0): in none of the data points did disabling the pass the walk located, the pass the channel picked second, or both at once keep the wipe, every disable announced in both units and the misspelled pass refused in every run that took a reading. What this measures is the candidate as candidates{} defines it -- the position gcc's own dump walk names -- and that position is never dse1 (test/intervene-batch.test.mjs): on the hand-written fixture dse1 rewrites the call to a copy of its return value, the two units' regions stay different until cddce1 deletes that dead copy, and the differential walk names cddce1. So the row says the walk's position does not hold the wipe; it says nothing about disabling dead-store elimination itself, which is two other candidates with rows of their own since 2026-12-11 (gcc/fdisable-tree-dse1, gcc/fdisable-every-dse-pass), measured over the same cells. The fixture, run inside the same sweep as its anchor, reproduced the 2026-11-11 run. The clang result on the sibling shape does not transfer: it is a statement about clang's pipeline and its backend. Until 2026-12-07 this row was unmeasured with a channel block (state \"run once, the wipe never came back\", driver tools/intervene.mjs --cc gcc-13): one run on one fixture, which is not a {num, den}."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "dead-store-builtin-memset-gimple",
+      "shapeSeenAs": "a zero-fill __builtin_memset call in the target function once cfg has run, deleted by a later GIMPLE or RTL pass",
+      "candidate": "gcc/fdisable-tree-dse1",
+      "status": "measured-not-retained",
+      "evidence": {
+        "tracked": true,
+        "cite": {
+          "claim": "disable-set-came-back",
+          "cc": "gcc-13",
+          "variant": "dse1"
+        },
+        "value": {
+          "num": 24,
+          "den": 432
+        },
+        "means": "of the cells of the sweep (the 133 erasure files the find step calls removable, at five levels) that the find step scores WIPE_ELIMINATED for gcc-13, whose stock compile in the sweep agrees, whose reading took tree-dse1 out with every control held and the asm channel read, and which the gate does not read BROKEN_MEASUREMENT, the number the gate reads CAME_BACK. That is all 432 of the find step's gcc-13 eliminations. The other 408 read NOT_ENOUGH_EVIDENCE: one pass out and the wipe still gone, which the gate will not call never-came-back from one position; they are data points here because a reading was taken, unlike the walk channel's NOT_ENOUGH_EVIDENCE cells, where no pass was taken out",
+        "source": "data/r2-disable-dse1-gcc-13.json against ../ai-generated/data/r2-build-rows.json"
+      },
+      "control": {
+        "cite": {
+          "claim": "fdisable-tree-controls-held",
+          "cc": "gcc-13",
+          "variant": "dse1"
+        },
+        "value": {
+          "num": 432,
+          "den": 432
+        },
+        "means": "of the find step's gcc-13 eliminations, the cells of the sweep whose stock compile agrees and whose co-resident control read PRESENT in every compile a reading was taken from. The sweep ran with no fixture-own control declared, and every reading records it as NOT_DECLARED"
+      },
+      "note": "Run over the same 665 cells as gcc/fdisable-tree-pass on 2026-12-11 (tools/disable-dse-batch.mjs --variant dse1, gcc 13.3.0): -fdisable-tree-dse1, announced in both units in every reading, its 042t.dse1 dump absent from both, the misspelled tree pass refused in every run. The wipe came back in 24 of the 432 eliminations, 19 of them at -O1 and none at -Os. In 302 of the 408 others gcc's own walk under the intervention says the wipe now stops making a difference at 116t.dse2: the next dead-store pass made the same elimination, which is the case the gate's one-position rule exists for. The fixture, the anchor of the sweep, is one of the 408: with tree-dse1 out, handle_request still stores nothing after consume."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "dead-store-builtin-memset-gimple",
+      "shapeSeenAs": "a zero-fill __builtin_memset call in the target function once cfg has run, deleted by a later GIMPLE or RTL pass",
+      "candidate": "gcc/fdisable-every-dse-pass",
+      "status": "measured-retained",
+      "evidence": {
+        "tracked": true,
+        "cite": {
+          "claim": "disable-set-came-back",
+          "cc": "gcc-13",
+          "variant": "every-dse"
+        },
+        "value": {
+          "num": 432,
+          "den": 432
+        },
+        "means": "of the cells of the sweep (the 133 erasure files the find step calls removable, at five levels) that the find step scores WIPE_ELIMINATED for gcc-13, whose stock compile in the sweep agrees, whose reading took all seven dead-store elimination passes out with every control held and the asm channel read, and which the gate does not read BROKEN_MEASUREMENT, the number the gate reads CAME_BACK. That is all 432 of the find step's gcc-13 eliminations, including the 25 for which the walk channel had no position; fdisable-tree-came-back counts the same 432/432 on this sweep, since no data point here is NOT_ENOUGH_EVIDENCE",
+        "source": "data/r2-disable-every-dse-gcc-13.json against ../ai-generated/data/r2-build-rows.json"
+      },
+      "control": {
+        "cite": {
+          "claim": "fdisable-tree-controls-held",
+          "cc": "gcc-13",
+          "variant": "every-dse"
+        },
+        "value": {
+          "num": 432,
+          "den": 432
+        },
+        "means": "of the find step's gcc-13 eliminations, the cells of the sweep whose stock compile agrees and whose co-resident control read PRESENT in every compile a reading was taken from. The sweep ran with no fixture-own control declared, and every reading records it as NOT_DECLARED"
+      },
+      "note": "Run over the same 665 cells as gcc/fdisable-tree-pass on 2026-12-11 (tools/disable-dse-batch.mjs --variant every-dse, gcc 13.3.0): seven -fdisable- flags, each announced in both units in every reading, every taken-out pass that the undisturbed build dumped absent from both units (six passes in every cell, tree-dse4 as well in the seven cells where it runs), a misspelled pass refused in the tree stage and in the RTL stage in every run. It retains the property, and it is not a repair in the sense the pin rows are: it changes the pass schedule of the whole translation unit, every function in it loses every dead-store elimination, and nothing here measures what that costs. What it does establish is that on this corpus the elimination is dead-store elimination and is made by more than one pass: tree-dse1 alone brings 24 of the 432 back (gcc/fdisable-tree-dse1)."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "hidden-span-elimination",
+      "shapeSeenAs": "one removable wipe statement eliminated on its own inside a cell whose whole-body comparison reads WIPE_SURVIVED, so the cell-level oracle cannot see the loss",
+      "candidate": "wipe-pin/volatile-memset",
+      "status": "measured-retained",
+      "evidence": {
+        "tracked": true,
+        "cite": { "claim": "hidden-span-eliminations-retained", "cc": "clang-18" },
+        "value": { "num": 63, "den": 63 },
+        "means": "cells with a span eliminated on its own and no cell-level loss, in which that span survives once the plugin is loaded",
+        "source": "data/r2-repair-rows.json"
+      },
+      "note": "The same candidate against a finer grain of the same shape, listed separately because the cell-level oracle reports no loss here: a table that counted only cells would report this shape as not occurring."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "hidden-span-elimination",
+      "shapeSeenAs": "one removable wipe statement eliminated on its own inside a cell whose whole-body comparison reads WIPE_SURVIVED, so the cell-level oracle cannot see the loss",
+      "candidate": "wipe-pin-gcc/volatile-asm-barrier",
+      "status": "measured-retained",
+      "evidence": {
+        "tracked": true,
+        "cite": { "claim": "hidden-span-eliminations-retained", "cc": "gcc-13" },
+        "value": { "num": 92, "den": 92 },
+        "means": "cells with a span eliminated on its own and no cell-level loss, in which that span survives once the plugin is loaded",
+        "source": "data/r2-repair-rows-gcc-13.json"
+      },
+      "note": "gcc has more of them than clang, 92 against 63, on the same corpus at the same levels."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "backend-drop-after-ir-pipeline",
+      "shapeSeenAs": "the wipe reaches the end of the IR optimiser intact and is not in the assembly: the elimination is after the last pass this project can load into",
+      "candidate": "wipe-pin/volatile-memset",
+      "status": "measured-retained",
+      "evidence": {
+        "tracked": true,
+        "cite": { "claim": "cell-eliminations-reversed", "cc": "clang-18", "opt": "-O1" },
+        "value": { "num": 62, "den": 62 },
+        "means": "clang-18 -O1 cell eliminations reversed. -O1 is the level at which this lane's README records that the loss is not the IR dead-store pass, which the -O1 pipeline does not contain",
+        "source": "data/r2-repair-rows.json against ../ai-generated/data/r2-build-rows.json"
+      },
+      "quotes": [
+        {
+          "source": "compiler/eval/repair-loop/README.md",
+          "quote": "not `DSEPass` (the `-O1` pipeline has none) but later, and the volatile flag holds it too"
+        },
+        {
+          "source": "compiler/eval/calibration/README.md",
+          "quote": "The wipe survives the entire IR optimiser and is dropped **after** it."
+        }
+      ],
+      "note": "A pin placed at pipeline start survives to the backend and holds there. That is why the pin and the pass deletion are different candidates rather than two spellings of one: the pin changes the code, the deletion changes the schedule, and only the first reaches a stage it does not run in."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "backend-drop-after-ir-pipeline",
+      "shapeSeenAs": "the wipe reaches the end of the IR optimiser intact and is not in the assembly: the elimination is after the last pass this project can load into",
+      "candidate": "pass-delete/attributed-position",
+      "status": "unmeasured",
+      "labObservation": {
+        "what": "tools/intervene.mjs --cc clang-18 --opt -O1 --span 1 on the hand-written erasure fixture: 90 passes, the IR channel reads WIPE_SURVIVED at every one of the 91 prefixes (state changes: none) while the asm channel reads WIPE_ELIMINATED, so there is no middle-end position to delete and 0 interventions were tried",
+        "gate": "NOT_ENOUGH_EVIDENCE -- no intervention position was tried",
+        "source": "compiler/eval/calibration/README.md",
+        "quote": "The wipe survives the entire IR optimiser and is dropped **after** it."
+      },
+      "routesTo": {
+        "rule": "VG-MEM-006",
+        "appliesToThisShape": "yes",
+        "appliesWhy": "the shape is a source-level memset(<secret>, 0, ...), which is exactly the rule's declared scope; what differs from the row above is only which stage removes it, and the rule does not read stages",
+        "recall": { "num": 91, "den": 174 },
+        "recallVerified": true,
+        "recallQuote": "of 174 generated files that wiped a secret with a removable `memset`, the rule reported 91",
+        "recallSource": "packages/rules/src/rules/lang-c-secret-wipe.test.ts",
+        "recallScope": "that ratio is the recall MEASURED BEFORE the widening that file is the regression test for. After it, ../ai-generated/README.md reports 95.6% on the same corpus and says in the same paragraph that the figure is in-sample; the tree carries no numerator and denominator for it, so this row keeps the integers it can check and quotes the later percentage as text.",
+        "recallAlsoQuoted": {
+          "source": "compiler/eval/ai-generated/README.md",
+          "quote": "Recall on this corpus went from **57.2% to 95.6%**",
+          "scopeQuote": "is in-sample and is not a generalisation."
+        }
+      },
+      "note": "The routing sits on this row rather than on the one above because this is the candidate that fails: when the loss is in the backend a middle-end intervention has nowhere to stand, and what is left is the pin (the row above) or the source-side rule."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "backend-drop-after-ir-pipeline",
+      "shapeSeenAs": "the wipe reaches the end of the IR optimiser intact and is not in the assembly: the elimination is after the last pass this project can load into",
+      "candidate": "pass-delete/every-dse-leaf",
+      "status": "unmeasured",
+      "labObservation": {
+        "what": "clang-18 18.1.3, x86-64: the pre-optimisation IR of each file through the pipeline clang printed with every dse leaf deleted, then llc-18 -O2. The wipe was still eliminated in 35 of 51 files of another corpus and in 70 of the 113 cells ../ai-generated/data/r2-build-rows.json reports eliminated at clang-18 -O2, and in all 35 and 70 the zero stores were in the IR handed to instruction selection and gone from the MIR after x86-isel. With every llvm.lifetime.end removed from that IR, 35/35 and 70/70 survived; removing llvm.lifetime.start, or turning stack colouring off, kept 0. Every eliminated file had its wipe directly before the buffer's lifetime end in the same basic block, and every surviving one had the end in another block or a call between (0 exceptions in 164). Naming the code that deletes the stores DAGCombiner::visitLIFETIME_END is an inference: read from upstream llvmorg-18.1.3 and matched to the measured properties, not observed in the build. These are counts of a replay with dse removed, not of a repair, and not of -O2 as written; an earlier reading of the same replay that gave 33/51 and 63/113 had misread nine pinpad files whose two listings differ only by a one-byte frame shift.",
+        "source": "lab notes outside this repository (no file of this tree holds them): s3_backend/README.md, data/s3-summary.json r4l / v34 by_condition"
+      },
+      "note": "The second site the pass-delete rows above point at, located: with the IR dead-store pass gone the backend still drops most of these wipes, and the volatile pin, which the backend leaves alone, is what holds them. Why the pin survives instruction selection is itself an inference here (a volatile store is not simple), not a reading of plugin-on compiles stage by stage."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "wipe-in-a-helper-in-another-translation-unit",
+      "shapeSeenAs": "the wipe is in a helper the target calls, defined in another unit, so only a link-time inline exposes it as a dead store",
+      "candidate": "wipe-pin/pin-the-helper-by-name",
+      "status": "unmeasured",
+      "labObservation": {
+        "what": "the r2 corpus compiles one translation unit per cell, so this shape has no cell here at all. compiler/llvm-repair's fixture loop measures it on a generated fixture instead: its xtu cells read the wipe ABSENT in the stock full-LTO and thin-LTO links and PRESENT in the same links with the helper pinned.",
+        "source": "compiler/llvm-repair/README.md",
+        "quote": "The xtu cells are that case, on one generated fixture"
+      },
+      "routesTo": {
+        "rule": "VG-MEM-006",
+        "appliesToThisShape": "unverified",
+        "appliesWhy": "the rule matches the memset call wherever it is written, so it should fire inside the helper's own file; whether that file is in the scan is a question about the deployment rather than the rule, and this lane did not check it",
+        "recall": { "num": 91, "den": 174 },
+        "recallVerified": true,
+        "recallQuote": "of 174 generated files that wiped a secret with a removable `memset`, the rule reported 91",
+        "recallSource": "packages/rules/src/rules/lang-c-secret-wipe.test.ts",
+        "recallScope": "pre-widening, in-sample; the same fields on the backend-drop row carry the full statement"
+      },
+      "note": "Unmeasured HERE is the whole point of the word: the shape is measured on another instrument, and that reading is not this lane's and is not recomputed by its test."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "libcall-memset",
+      "shapeSeenAs": "a call to a function named memset that is not the intrinsic or the builtin, which -fno-builtin produces",
+      "candidate": "wipe-pin/volatile-memset",
+      "status": "unmeasured",
+      "evidence": {
+        "tracked": true,
+        "cite": { "claim": "unhandled-shape-occurrences", "cc": "clang-18", "counter": "libcallMemset" },
+        "value": { "num": 0, "den": 3200 },
+        "means": "occurrences of this shape counted by the plugin, summed over every record the strict reader accepted in the tracked clang-18 run: 0 in 3200 records, so the corpus holds no instance and nothing was measured either way",
+        "source": "data/r2-repair-rows.json"
+      },
+      "labObservation": {
+        "what": "the plugin counts the shape and leaves it alone; the reading is on its own fixture loop",
+        "source": "compiler/llvm-repair/README.md",
+        "quote": "`-fno-builtin`: 1, and the call survives `-O2` on its own"
+      },
+      "routesTo": {
+        "rule": "VG-MEM-006",
+        "appliesToThisShape": "yes",
+        "appliesWhy": "the source still spells memset(<secret>, 0, ...); -fno-builtin is a build flag and the rule reads source text",
+        "recall": { "num": 91, "den": 174 },
+        "recallVerified": true,
+        "recallQuote": "of 174 generated files that wiped a secret with a removable `memset`, the rule reported 91",
+        "recallSource": "packages/rules/src/rules/lang-c-secret-wipe.test.ts",
+        "recallScope": "pre-widening, in-sample; see the backend-drop row"
+      },
+      "note": "0 in 3200 is why this row is unmeasured and not measured-not-retained. A shape with no instances was not looked at; it was not shown absent from the world."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "libcall-memset",
+      "shapeSeenAs": "a call to a function named memset that is not the intrinsic or the builtin, which -fno-builtin produces",
+      "candidate": "wipe-pin/asm-barrier-after-call",
+      "status": "unmeasured",
+      "channel": {
+        "state": "written, not yet run on this shape",
+        "driver": "WPIN_BARRIER_CALLS=1 (compiler/llvm-repair; compiler/schema/wipe-pin.md §14.4)",
+        "why": "a plain call of a non-intrinsic memset with at least three arguments and a zero ConstantInt fill is one of the calls the switch puts a barrier after. The lab evaluation of the patch that brings it built nothing with -fno-builtin, the flag that produces the shape, and lists the library call among what it did not measure. The only reading of this candidate on this shape is the clang plugin's fixture cell v3-libcall (compiler/llvm-repair/README.md): built with -fno-builtin, the call gets its barrier (libcallMemset 1 with the switch off, 0 and one barrier with it on), and stock -O2 keeps that opaque call as well, so the cell shows the barrier placed and no repair. The corpus count of the sibling row is 0."
+      },
+      "note": "The candidate the patch offers for this shape, listed so that \"a barrier would cover it\" is a row with no number rather than an assumption. The routing stays on the volatile-memset row of the same shape."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "memset-chk",
+      "shapeSeenAs": "the fortifying form of the call, __memset_chk, in the target function",
+      "candidate": "wipe-pin/volatile-memset",
+      "status": "unmeasured",
+      "evidence": {
+        "tracked": true,
+        "cite": { "claim": "unhandled-shape-occurrences", "cc": "clang-18", "counter": "memsetChk" },
+        "value": { "num": 0, "den": 3200 },
+        "means": "occurrences of this shape counted by the plugin over every accepted record of the tracked clang-18 run",
+        "source": "data/r2-repair-rows.json"
+      },
+      "labObservation": {
+        "what": "the counter exists on both plugins; gcc's fixture loop has a cell for it, clang's cells are built without _FORTIFY_SOURCE",
+        "source": "compiler/llvm-repair/README.md",
+        "quote": "a call to `__memset_chk` in the target function"
+      },
+      "routesTo": {
+        "rule": "VG-MEM-006",
+        "appliesToThisShape": "yes",
+        "appliesWhy": "the source spells memset(<secret>, 0, ...) and the fortifying header rewrites it; the rule reads the source",
+        "recall": { "num": 91, "den": 174 },
+        "recallVerified": true,
+        "recallQuote": "of 174 generated files that wiped a secret with a removable `memset`, the rule reported 91",
+        "recallSource": "packages/rules/src/rules/lang-c-secret-wipe.test.ts",
+        "recallScope": "pre-widening, in-sample; see the backend-drop row"
+      },
+      "note": "The clang cells of this lane are built without _FORTIFY_SOURCE and the gcc cells with it, which is stated as a limit of the tracked run rather than equalised."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "memset-chk",
+      "shapeSeenAs": "the fortifying form of the call, __memset_chk, in the target function",
+      "candidate": "wipe-pin/asm-barrier-after-call",
+      "status": "unmeasured",
+      "labObservation": {
+        "what": "E3 v3 (each wipe rewritten as __builtin___memset_chk), -O2, x86-64, without _FORTIFY_SOURCE and with =2 and =3: the wipe eliminated without a plugin in 51 files on each of clang-16..20 and 50 on clang-15; with the patched WipePin and WPIN_BARRIER_CALLS=1 WPIN_ZERO_COPY=1 51/51 survived on clang-16..20 and 50/50 on clang-15 in every configuration, where the unpatched build kept 49/51 and 48/50. A barrier was recorded in 3 files without _FORTIFY_SOURCE and 5 with it; which call it followed is not in the rows.",
+        "source": "lab notes outside this repository (no file of this tree holds them): s2_plugins/README.md §4.3, data/summary.json e3.<cc>.variants.v3"
+      },
+      "note": "One lab run outside this tree, over machine-made rewrites of 52 files of another corpus, read by the find step's differential verdict and two zero-store readings; nothing here is recomputed. The rewrite was made after the gap was seen, so the run shows the gap closed, not strength on forms nobody wrote down."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "memset-chk",
+      "shapeSeenAs": "the fortifying form of the call, __memset_chk, in the target function",
+      "candidate": "wipe-pin-gcc/asm-barrier-after-call",
+      "status": "unmeasured",
+      "labObservation": {
+        "what": "E3 v3 (__builtin___memset_chk), gcc-13 -O2 with -U_FORTIFY_SOURCE, =2 and the default (=3): eliminated without a plugin in 51 files; the patched WipePinGcc with WPIN_BARRIER_CALLS=1 WPIN_ZERO_COPY=1 (the run's one patched arm set both) kept 51/51 in each configuration, the unpatched build 49/51; a barrier was recorded in 3 files. That run did not attempt gcc-10, 11, 12 or 14 (no plugin headers were installed for them). A later lab run with builds of this tree of the morning of 2026-11-10 (gcc-13 10fc7a00…), one per version, with the same two switches kept the wipe in every file stock deleted, in each of the three settings: 50/50 on gcc-10 and 51/51 on each of gcc-11, 12, 13 and 14, with a barrier recorded in 3 files on each; a run with the builds before the 2026-11-09 fixes (gcc-13 ce1f515a…) had given the same counts. Each version's third setting is the default (=3 on gcc-12 to 14; =2 on gcc-10 and 11, where =3 does not exist). The builds of the current source (clang-18 7c9d11f2…, gcc-13 ea3e8c7e…, which recorded the tracked rows again on the evening of 2026-11-10) gave the same rows in the same runs, every field but the wording of one stderr line. Machine-made rewrites at -O2 again.",
+        "source": "lab notes outside this repository (no file of this tree holds them): s2_plugins/README.md §4.3, data/summary.json e3.gcc-13.variants.v3"
+      },
+      "note": "One lab run outside this tree, over machine-made rewrites of 52 files of another corpus, read by the find step's differential verdict and two zero-store readings; nothing here is recomputed. The rewrite was made after the gap was seen, so the run shows the gap closed, not strength on forms nobody wrote down."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "inline-wrapper-memset",
+      "shapeSeenAs": "under _FORTIFY_SOURCE, clang renames glibc's gnu_inline wrapper to memset.inline and the target calls that, so nothing in the target is an intrinsic",
+      "candidate": "wipe-pin/volatile-memset",
+      "status": "unmeasured",
+      "evidence": {
+        "tracked": true,
+        "cite": { "claim": "unhandled-shape-occurrences", "cc": "clang-18", "counter": "inlineWrapperMemset" },
+        "value": { "num": 0, "den": 3200 },
+        "means": "occurrences of this shape counted by the plugin over every accepted record of the tracked clang-18 run",
+        "source": "data/r2-repair-rows.json"
+      },
+      "labObservation": {
+        "what": "this counter was added AFTER a measurement, because before it existed the record on such a file said zero of everything while the wipe was eliminated",
+        "source": "compiler/llvm-repair/README.md",
+        "quote": "clang renames the\nheader's `gnu_inline` memset wrapper to `memset.inline`"
+      },
+      "routesTo": {
+        "rule": "VG-MEM-006",
+        "appliesToThisShape": "yes",
+        "appliesWhy": "the source spells memset(<secret>, 0, ...); the wrapper is the header's doing",
+        "recall": { "num": 91, "den": 174 },
+        "recallVerified": true,
+        "recallQuote": "of 174 generated files that wiped a secret with a removable `memset`, the rule reported 91",
+        "recallSource": "packages/rules/src/rules/lang-c-secret-wipe.test.ts",
+        "recallScope": "pre-widening, in-sample; see the backend-drop row"
+      },
+      "note": "0 here is a property of the flags this lane compiles with, not of the world: FLAGS does not define _FORTIFY_SOURCE and clang-18 does not predefine it."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "inline-wrapper-memset",
+      "shapeSeenAs": "under _FORTIFY_SOURCE, clang renames glibc's gnu_inline wrapper to memset.inline and the target calls that, so nothing in the target is an intrinsic",
+      "candidate": "wipe-pin/asm-barrier-after-call",
+      "status": "unmeasured",
+      "labObservation": {
+        "what": "52 files of another corpus (the union of the fixed 51 per vendor eliminated at -O2), clang-15..20 with -D_FORTIFY_SOURCE=2 and =3: eliminated without a plugin 51 (clang-15: 50) in each configuration; the unpatched WipePin kept 0/51 (0/50), the patched one with WPIN_BARRIER_CALLS=1 WPIN_ZERO_COPY=1 (the run's one patched arm set both) 51/51 (50/50), with a barrier recorded in 52/52 files. Read at run time on the 20 files of five tasks (clang-15, 18 and 20, =2): the secret was readable in 19 of the 19 eliminated without a plugin and in 0 of them with it, in the stack window and registers the harness reads.",
+        "source": "lab notes outside this repository (no file of this tree holds them): s2_plugins/README.md §4.1 and §4.4, data/summary.json r4l.<cc>.cfg.f2 / f3 and residue.byCond"
+      },
+      "note": "The repair for the shape this counter was added for. One lab run, not this corpus and not recomputed; \"not readable\" is about the window the harness reads, not a proof of absence."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "non-zero-fill",
+      "shapeSeenAs": "a memset whose fill is not a zero constant",
+      "candidate": "wipe-pin/volatile-memset",
+      "status": "unmeasured",
+      "evidence": {
+        "tracked": true,
+        "cite": { "claim": "unhandled-shape-occurrences", "cc": "clang-18", "counter": "nonZeroFill" },
+        "value": { "num": 0, "den": 3200 },
+        "means": "occurrences of this shape counted by the plugin over every accepted record of the tracked clang-18 run",
+        "source": "data/r2-repair-rows.json"
+      },
+      "labObservation": {
+        "what": "counted rather than pinned, and the plugin says so on stderr beside whatever it did pin",
+        "source": "compiler/llvm-repair/README.md",
+        "quote": "a `MemSetInst` whose fill is non-zero or not a constant"
+      },
+      "routesTo": {
+        "rule": "VG-MEM-006",
+        "appliesToThisShape": "no",
+        "appliesWhy": "the rule deliberately does not treat a non-zero fill as a wipe (`does not treat a non-zero fill as a wipe, cast or not`), and neither does this property: overwriting a secret with 0xAA is a different act from clearing it, and this row exists to say that the shape is out of scope on BOTH sides rather than to route it anywhere",
+        "recall": { "num": 91, "den": 174 },
+        "recallVerified": true,
+        "recallQuote": "of 174 generated files that wiped a secret with a removable `memset`, the rule reported 91",
+        "recallSource": "packages/rules/src/rules/lang-c-secret-wipe.test.ts",
+        "recallScope": "pre-widening, in-sample, and about zero-fill wipes; it says nothing about this shape"
+      },
+      "note": "Kept in the table because the plugin counts it: a reader who sees nonZeroFill in a record needs a row to look it up in."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "atomic-memset",
+      "shapeSeenAs": "the element-wise unordered atomic memset intrinsic",
+      "candidate": "wipe-pin/volatile-memset",
+      "status": "unmeasured",
+      "evidence": {
+        "tracked": true,
+        "cite": { "claim": "unhandled-shape-occurrences", "cc": "clang-18", "counter": "atomicMemset" },
+        "value": { "num": 0, "den": 3200 },
+        "means": "occurrences of this shape counted by the plugin over every accepted record of the tracked clang-18 run",
+        "source": "data/r2-repair-rows.json"
+      },
+      "labObservation": {
+        "what": "an LLVM-only shape; the counter is always 0 on gcc because gcc has nothing of the kind",
+        "source": "compiler/llvm-repair/README.md",
+        "quote": "llvm.memset.element.unordered.atomic"
+      },
+      "routesTo": {
+        "rule": "VG-MEM-006",
+        "appliesToThisShape": "no",
+        "appliesWhy": "C source cannot spell this intrinsic directly, so there is no source text for a lexical rule to match; it reaches IR from a front end or another pass",
+        "recall": { "num": 91, "den": 174 },
+        "recallVerified": true,
+        "recallQuote": "of 174 generated files that wiped a secret with a removable `memset`, the rule reported 91",
+        "recallSource": "packages/rules/src/rules/lang-c-secret-wipe.test.ts",
+        "recallScope": "pre-widening, in-sample, and about source-level memset; it says nothing about this shape"
+      },
+      "note": "Listed for completeness of the plugin's own counter set, not because this corpus could produce one."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "bzero-through-the-fortifying-header",
+      "shapeSeenAs": "on gcc at -O1 and above with glibc's fortifying headers, a plain bzero(secret, n) call becomes the header's bzero wrapper, which is not a memset; v2 had no counter for it, and v3 counts it as unhandled.bzeroCall (the bzero-call rows)",
+      "candidate": "wipe-pin-gcc/volatile-asm-barrier",
+      "status": "unmeasured",
+      "evidence": {
+        "tracked": true,
+        "cite": { "claim": "plain-bzero-calls-in-corpus" },
+        "value": { "num": 0, "den": 720 },
+        "means": "calls spelled bzero( (not explicit_bzero( and not a helper named secure_bzero() over the 720 files of the r2 corpus: none, which is why this lane has no cell of this shape",
+        "source": "../ai-generated/generated-corpus/r2"
+      },
+      "labObservation": {
+        "what": "compiler/gcc-repair measured the shape on its own fixture loop: the record says nothing to pin, pin-gcc.sh exits 4, and the wipe is gone from the listing",
+        "source": "compiler/gcc-repair/README.md",
+        "quote": "a plain `bzero(` occurs 0 times"
+      },
+      "routesTo": {
+        "rule": "VG-MEM-006",
+        "appliesToThisShape": "no",
+        "appliesWhy": "the rule's scope is memset only (`Only memset(<secret-named>, 0, ...)`), and explicit_bzero is what it recommends as the FIX, so a plain bzero( wipe is caught by neither the compiler-side pin nor this rule. That is the gap this row exists to record, and it is why routing to VG-MEM-006 here would have been a quiet overclaim.",
+        "recall": { "num": 91, "den": 174 },
+        "recallVerified": true,
+        "recallQuote": "of 174 generated files that wiped a secret with a removable `memset`, the rule reported 91",
+        "recallSource": "packages/rules/src/rules/lang-c-secret-wipe.test.ts",
+        "recallScope": "pre-widening, in-sample, and over memset wipes only: the ratio does not describe this shape at all"
+      },
+      "note": "Neither side covers it in this tree: no candidate is measured to retain it and the rule does not read it. If a corpus with plain bzero wipes is ever measured, this row is where the corpus count goes; the barrier candidate for the same calls, seen through the plugin's own counter, is in the bzero-call rows."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "bzero-call",
+      "shapeSeenAs": "a call of a function named bzero in the target function that neither plugin pins as a memset: on gcc a BUILT_IN_BZERO or the fortifying header's bzero wrapper; on clang a non-intrinsic bzero, which only -fno-builtin leaves (clang's front end otherwise emits an llvm.memset for it). v3 counts it as unhandled.bzeroCall",
+      "candidate": "wipe-pin-gcc/asm-barrier-after-call",
+      "status": "unmeasured",
+      "evidence": {
+        "tracked": true,
+        "cite": { "claim": "unhandled-shape-occurrences", "cc": "gcc-13", "counter": "bzeroCall" },
+        "value": { "num": 0, "den": 3200 },
+        "means": "occurrences of this shape counted by the plugin, summed over every record the strict reader accepted in the tracked gcc-13 run: 0 in 3200 records, so the corpus holds no instance and nothing was measured either way. The counter is new in wipe-pin-v3; the tracked rows carry it since they were re-recorded with the v3 plugins on 2026-11-09 (data/r2-v3-rerecord.json), every switch off, so a call or copy a switch would repair is counted here too. Until then this cite was tracked: false and recomputed to 0/0, not measured",
+        "source": "data/r2-repair-rows-gcc-13.json"
+      },
+      "labObservation": {
+        "what": "E3 v1 (each wipe rewritten as bzero), gcc-13 -O2: eliminated without a plugin in 51 files in each configuration. With =2 and the default (=3) the unpatched WipePinGcc kept 0/51 and the patched one with WPIN_BARRIER_CALLS=1 WPIN_ZERO_COPY=1 (the run's one patched arm set both) 51/51, with a barrier recorded in 52/52 files; with -U_FORTIFY_SOURCE the call was already a memset site where the plugin runs: the unpatched build kept 51/51, and the patched one pinned a memset site, not a barrier, in 52/52 files.",
+        "source": "lab notes outside this repository (no file of this tree holds them): s2_plugins/README.md §4.3, data/summary.json e3.gcc-13.variants.v1"
+      },
+      "routesTo": {
+        "rule": "VG-MEM-006",
+        "appliesToThisShape": "no",
+        "appliesWhy": "the rule's scope is memset only (`memset(..., 0, ...) on a buffer whose name says it holds a secret`), and explicit_bzero is what it recommends as the fix, so a bzero wipe is outside it; until a barrier candidate is measured in this tree, neither side holds this shape. The same calls seen from the corpus text are the bzero-through-the-fortifying-header row, whose count is 0 plain bzero( calls in 720 files.",
+        "recall": {
+          "num": 91,
+          "den": 174
+        },
+        "recallVerified": true,
+        "recallQuote": "of 174 generated files that wiped a secret with a removable `memset`, the rule reported 91",
+        "recallSource": "packages/rules/src/rules/lang-c-secret-wipe.test.ts",
+        "recallScope": "pre-widening, in-sample, and over memset wipes only: the ratio does not describe this shape at all"
+      },
+      "note": "The counter is new in v3 and the tracked rows do not carry it, so this cell is the place a v3 re-measurement of the corpus lands; the lab number beside it is one run over rewrites, not this corpus."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "bzero-call",
+      "shapeSeenAs": "a call of a function named bzero in the target function that neither plugin pins as a memset: on gcc a BUILT_IN_BZERO or the fortifying header's bzero wrapper; on clang a non-intrinsic bzero, which only -fno-builtin leaves (clang's front end otherwise emits an llvm.memset for it). v3 counts it as unhandled.bzeroCall",
+      "candidate": "wipe-pin/asm-barrier-after-call",
+      "status": "unmeasured",
+      "channel": {
+        "state": "written, not yet run on this shape",
+        "driver": "WPIN_BARRIER_CALLS=1 (compiler/llvm-repair; compiler/schema/wipe-pin.md §14.4)",
+        "why": "on clang the shape needs -fno-builtin, which no run of the patch used: without it the same E3 v1 rewrite was held by the unpatched volatile pin (51/51 on clang-16..20 without _FORTIFY_SOURCE), and with _FORTIFY_SOURCE the call is bzero.<suffix>, the next shape. So nothing anywhere has read this candidate on a plain bzero call."
+      },
+      "note": "Listed so that the clang half of the counter has a row; no number."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "inline-wrapper-bzero",
+      "shapeSeenAs": "under _FORTIFY_SOURCE the header's gnu_inline bzero wrapper, which clang names bzero.<suffix> as it names memset's memset.inline, and the target calls that: nothing in the target is an intrinsic. v3 counts it as unhandled.inlineWrapperBzero; GCC keeps the name bzero and writes 0",
+      "candidate": "wipe-pin/asm-barrier-after-call",
+      "status": "unmeasured",
+      "evidence": {
+        "tracked": true,
+        "cite": { "claim": "unhandled-shape-occurrences", "cc": "clang-18", "counter": "inlineWrapperBzero" },
+        "value": { "num": 0, "den": 3200 },
+        "means": "occurrences of this shape counted by the plugin, summed over every record the strict reader accepted in the tracked clang-18 run: 0 in 3200 records, so the corpus holds no instance and nothing was measured either way. The counter is new in wipe-pin-v3; the tracked rows carry it since they were re-recorded with the v3 plugins on 2026-11-09 (data/r2-v3-rerecord.json), every switch off, so a call or copy a switch would repair is counted here too. Until then this cite was tracked: false and recomputed to 0/0, not measured",
+        "source": "data/r2-repair-rows.json"
+      },
+      "labObservation": {
+        "what": "E3 v1 (bzero), -O2 with -D_FORTIFY_SOURCE=2 and =3: eliminated without a plugin in 51 files on each of clang-16..20 and 50 on clang-15; the unpatched WipePin kept 0/51 (0/50) and the patched one with WPIN_BARRIER_CALLS=1 WPIN_ZERO_COPY=1 (the run's one patched arm set both) 51/51 (50/50), with a barrier recorded in 52/52 files. The callee spelling bzero.inline was read from the pre-optimisation IR in an earlier lab run of the same rewrite, not from a v3 record; in this tree it is read on the clang plugin's fixture loop (cells v3-bzero-fort2 and v3-bzero-fort3: callee bzero.inline, clang 18.1.3, glibc 2.39, compiler/llvm-repair/README.md).",
+        "source": "lab notes outside this repository (no file of this tree holds them): s2_plugins/README.md §4.3 and §7.1, data/summary.json e3.<cc>.variants.v1"
+      },
+      "routesTo": {
+        "rule": "VG-MEM-006",
+        "appliesToThisShape": "no",
+        "appliesWhy": "the rule matches memset only, and the source spells bzero(...); explicit_bzero is the fix it recommends, so it does not cover this shape",
+        "recall": {
+          "num": 91,
+          "den": 174
+        },
+        "recallVerified": true,
+        "recallQuote": "of 174 generated files that wiped a secret with a removable `memset`, the rule reported 91",
+        "recallSource": "packages/rules/src/rules/lang-c-secret-wipe.test.ts",
+        "recallScope": "pre-widening, in-sample, and over memset wipes only: the ratio does not describe this shape at all"
+      },
+      "note": "A clang-only shape: GCC writes 0 for this counter on every record."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "zero-global-copy",
+      "shapeSeenAs": "a copy from an all-zero constant global as the compiler's own operation: on clang an llvm.memcpy whose source is a constant GlobalVariable with a definitive null initializer; on gcc the gimplifier's aggregate assignment from such a read-only static, or a BUILT_IN_MEMCPY from one. No memset is there for either plugin to pin. v3 counts it as unhandled.zeroGlobalCopy",
+      "candidate": "wipe-pin/zero-copy-to-volatile-memset",
+      "status": "unmeasured",
+      "evidence": {
+        "tracked": true,
+        "cite": { "claim": "unhandled-shape-occurrences", "cc": "clang-18", "counter": "zeroGlobalCopy" },
+        "value": { "num": 0, "den": 3200 },
+        "means": "occurrences of this shape counted by the plugin, summed over every record the strict reader accepted in the tracked clang-18 run: 0 in 3200 records, so the corpus holds no instance and nothing was measured either way. The counter is new in wipe-pin-v3; the tracked rows carry it since they were re-recorded with the v3 plugins on 2026-11-09 (data/r2-v3-rerecord.json), every switch off, so a call or copy a switch would repair is counted here too. Until then this cite was tracked: false and recomputed to 0/0, not measured",
+        "source": "data/r2-repair-rows.json"
+      },
+      "labObservation": {
+        "what": "E5 v7 without _FORTIFY_SOURCE: eliminated without a plugin in 51 files on each of clang-16..20 and 50 on clang-15; the unpatched WipePin kept 0/51 (0/50), the patched one with WPIN_BARRIER_CALLS=1 WPIN_ZERO_COPY=1 (the run's one patched arm set both) 51/51 (50/50), with a zero-copy repair recorded in 52/52 files. That the repair was the volatile memset replacing the llvm.memcpy was read by hand in one file only.",
+        "source": "lab notes outside this repository (no file of this tree holds them): s2_plugins/README.md §1.1 and §4.2, data/summary.json e5.<cc>.variants.v7.none"
+      },
+      "routesTo": {
+        "rule": "VG-MEM-006",
+        "appliesToThisShape": "no",
+        "appliesWhy": "the rule matches memset(..., 0, ...) and nothing else; a copy from a zero array is a different spelling of the wipe, and the rule does not read it",
+        "recall": {
+          "num": 91,
+          "den": 174
+        },
+        "recallVerified": true,
+        "recallQuote": "of 174 generated files that wiped a secret with a removable `memset`, the rule reported 91",
+        "recallSource": "packages/rules/src/rules/lang-c-secret-wipe.test.ts",
+        "recallScope": "pre-widening, in-sample, and over memset wipes only: the ratio does not describe this shape at all"
+      },
+      "note": "E5 v7 is a machine-made rewrite of the 52 files whose wipe is memcpy(p, vg_zeros, n) from a static const all-zero array of 65536 bytes; it was written after the gap was seen, so the run shows the gap closed, not strength on other copies (a zeroed local array, a writable global, memmove and mempcpy were not run)."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "zero-global-copy",
+      "shapeSeenAs": "a copy from an all-zero constant global as the compiler's own operation: on clang an llvm.memcpy whose source is a constant GlobalVariable with a definitive null initializer; on gcc the gimplifier's aggregate assignment from such a read-only static, or a BUILT_IN_MEMCPY from one. No memset is there for either plugin to pin. v3 counts it as unhandled.zeroGlobalCopy",
+      "candidate": "wipe-pin-gcc/asm-barrier-after-zero-copy",
+      "status": "unmeasured",
+      "labObservation": {
+        "what": "E5 v7, gcc-13 -O2 with -U_FORTIFY_SOURCE, =2 and the default (=3): eliminated without a plugin in 51 files in each; the unpatched WipePinGcc kept 0/51, the patched one with WPIN_BARRIER_CALLS=1 WPIN_ZERO_COPY=1 (the run's one patched arm set both) 51/51, with a zero-copy repair recorded in 52/52 files. The repaired copy stays a load of vg_zeros and a store, which the zero-store reading does not count: 44 of the 51 survivals were read by the separate zero-constant-copy reading alone. Without _FORTIFY_SOURCE the copy was the aggregate assignment; with it, the header's memcpy call, and which of the two v3 keys that call lands on (zeroGlobalCopy for BUILT_IN_MEMCPY, or zeroGlobalCopyCall) is not measured: the patch counted both in one counter.",
+        "source": "lab notes outside this repository (no file of this tree holds them): s2_plugins/README.md §1.1 and §4.2, data/summary.json e5.gcc-13.variants.v7"
+      },
+      "note": "E5 v7 is a machine-made rewrite of the 52 files whose wipe is memcpy(p, vg_zeros, n) from a static const all-zero array of 65536 bytes; it was written after the gap was seen, so the run shows the gap closed, not strength on other copies (a zeroed local array, a writable global, memmove and mempcpy were not run)."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "zero-global-copy-call",
+      "shapeSeenAs": "a copy from an all-zero constant global through a call: on clang a plain call or invoke of memcpy, __memcpy_chk or memcpy.<suffix> (the fortifying wrapper); on gcc a BUILT_IN_MEMCPY_CHK, or a memcpy / __memcpy_chk that is not the matching builtin. v3 counts it as unhandled.zeroGlobalCopyCall; an invoke stays counted on clang even with WPIN_ZERO_COPY=1",
+      "candidate": "wipe-pin/zero-copy-to-volatile-memset",
+      "status": "unmeasured",
+      "evidence": {
+        "tracked": true,
+        "cite": { "claim": "unhandled-shape-occurrences", "cc": "clang-18", "counter": "zeroGlobalCopyCall" },
+        "value": { "num": 0, "den": 3200 },
+        "means": "occurrences of this shape counted by the plugin, summed over every record the strict reader accepted in the tracked clang-18 run: 0 in 3200 records, so the corpus holds no instance and nothing was measured either way. The counter is new in wipe-pin-v3; the tracked rows carry it since they were re-recorded with the v3 plugins on 2026-11-09 (data/r2-v3-rerecord.json), every switch off, so a call or copy a switch would repair is counted here too. Until then this cite was tracked: false and recomputed to 0/0, not measured",
+        "source": "data/r2-repair-rows.json"
+      },
+      "labObservation": {
+        "what": "E5 v7 with -D_FORTIFY_SOURCE=2 and =3, where the copy is a memcpy.inline call: eliminated without a plugin in 51 files on each of clang-16..20 and 50 on clang-15; the unpatched WipePin kept 0/51 (0/50), the patched one with WPIN_BARRIER_CALLS=1 WPIN_ZERO_COPY=1 (the run's one patched arm set both) 51/51 (50/50), with a zero-copy repair recorded in 52/52 files. The barrier after memcpy.inline was read by hand in one file only.",
+        "source": "lab notes outside this repository (no file of this tree holds them): s2_plugins/README.md §1.1 and §4.2, data/summary.json e5.<cc>.variants.v7.f2 / f3"
+      },
+      "routesTo": {
+        "rule": "VG-MEM-006",
+        "appliesToThisShape": "no",
+        "appliesWhy": "the rule matches memset(..., 0, ...) and nothing else, and the source spells memcpy(p, zeros, n); not covered",
+        "recall": {
+          "num": 91,
+          "den": 174
+        },
+        "recallVerified": true,
+        "recallQuote": "of 174 generated files that wiped a secret with a removable `memset`, the rule reported 91",
+        "recallSource": "packages/rules/src/rules/lang-c-secret-wipe.test.ts",
+        "recallScope": "pre-widening, in-sample, and over memset wipes only: the ratio does not describe this shape at all"
+      },
+      "note": "E5 v7 is a machine-made rewrite of the 52 files whose wipe is memcpy(p, vg_zeros, n) from a static const all-zero array of 65536 bytes; it was written after the gap was seen, so the run shows the gap closed, not strength on other copies (a zeroed local array, a writable global, memmove and mempcpy were not run)."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "wipe-written-as-stores",
+      "shapeSeenAs": "an explicit zeroing loop rather than a call: at the position both plugins run, there is no memset to pin, and a later pass may turn the loop into one",
+      "candidate": "wipe-pin/buffer-barrier-at-lifetime-end",
+      "status": "unmeasured",
+      "labObservation": {
+        "what": "E3 v2 with the build of this tree of the morning of 2026-11-10 (8f2bd520…), clang-18 18.1.3 -O2, _FORTIFY_SOURCE undefined, =2 and =3: stock deleted the loop wipe in 50 of the 52 files in each setting; with WPIN_BARRIER_CALLS=1 WPIN_ZERO_COPY=1 the build kept 0 of them, and with WPIN_BUFFER_BARRIER=1 added it kept 50/50 in each setting, verdictOf, the zero-store count and the count difference all agreeing (0 disagreements). The same lab run with the builds of that morning for clang-15 to 20 kept 49/49 on clang-15 and 50/50 on each of clang-16 to 20, in all three settings, with 0 disagreements among the three readings. The builds of the current source (clang-18 7c9d11f2…, gcc-13 ea3e8c7e…, which recorded the tracked rows again on the evening of 2026-11-10) gave the same rows in the same runs, every field but the wording of one stderr line. The builds before the 2026-11-09 fixes (clang-18 b509c308…) and an earlier prototype run on the patch series this tree's v3 came from gave the same counts. All of it is -O2 on machine-made rewrites: no loop a model wrote was measured. Lab notes are kept outside this repository.",
+        "source": "compiler/llvm-repair/README.md",
+        "quote": "| E3 v2 (wipe written as a loop), each of the 3 settings | 50 of 52 | 0 | **50/50** | 0 |"
+      },
+      "quotes": [
+        {
+          "source": "compiler/llvm-repair/README.md",
+          "quote": "an explicit zeroing loop, or a store through a\n  volatile pointer (that one needs no pin)"
+        },
+        {
+          "source": "compiler/llvm-repair/README.md",
+          "quote": "A memset that a later pass creates, such as loop-idiom recognition turning a\n  zeroing loop into `llvm.memset` after pipeline start."
+        }
+      ],
+      "routesTo": {
+        "rule": "VG-MEM-006",
+        "appliesToThisShape": "no",
+        "appliesWhy": "the rule matches a memset call and nothing else, so a hand-written zeroing loop is outside its scope as well. ../ai-generated/lib/missed-wipes.mjs names three loop shapes the find step's own labelling misses for the same reason.",
+        "recall": { "num": 91, "den": 174 },
+        "recallVerified": true,
+        "recallQuote": "of 174 generated files that wiped a secret with a removable `memset`, the rule reported 91",
+        "recallSource": "packages/rules/src/rules/lang-c-secret-wipe.test.ts",
+        "recallScope": "pre-widening, in-sample, over memset wipes; it does not describe loop wipes"
+      },
+      "note": "unmeasured: no tracked cell puts a loop wipe in front of this candidate (run-repair-loop.mjs sets no v3 switch, and the tracked rows' four compiles never had one on). The two quotes say why every other candidate misses the shape: at pipeline start the loop is still a loop, so there is no memset to pin and no call to put a barrier after. The buffer barrier does not need one; it anchors at the end of the buffer's lifetime. It covers stack buffers of functions in scope only: a loop into an argument's memory, a global or the heap gets nothing, and a volatile store loop needs no repair in the first place. A barrier is not a pinned[] site and not an unhandled count; the record lists it in bufferBarriers. E3 v2 is 52 machine-made rewrites of generated files, each wipe rewritten as a loop of zero stores, written after the gap was seen, so the lab run shows the gap closed on those rewrites, not on loops a model wrote. Until 2026-11-09 this shape's only row was candidate none, not-repairable-in-compiler by construction (no site at the position either plugin runs); the buffer barrier landed that day and needs no such site, so that row was replaced by this one and the gcc one beside it."
+    },
+    {
+      "property": "survive.secure-wipe",
+      "shape": "wipe-written-as-stores",
+      "shapeSeenAs": "an explicit zeroing loop rather than a call: at the position both plugins run, there is no memset to pin, and a later pass may turn the loop into one",
+      "candidate": "wipe-pin-gcc/buffer-barrier-at-clobber",
+      "status": "unmeasured",
+      "labObservation": {
+        "what": "E3 v2 with the build of this tree of the morning of 2026-11-10 (10fc7a00…), gcc-13 13.3.0 -O2, -U_FORTIFY_SOURCE, =2 and the default =3: stock deleted the loop wipe in 51 of the 52 files in each setting; with WPIN_BARRIER_CALLS=1 WPIN_ZERO_COPY=1 the build kept 0 of them, and with WPIN_BUFFER_BARRIER=1 added it kept 51/51 in each setting, verdictOf, the zero-store count and the count difference all agreeing (0 disagreements). The same lab run with the builds of that morning for gcc-10 to 14 kept every loop wipe stock deleted, in each of the three settings (the third is the default (=3 on gcc-12 to 14; =2 on gcc-10 and 11, where =3 does not exist)): 50/50 on gcc-10, 50/50 on gcc-11, 51/51 on gcc-12, 51/51 on gcc-13 and 50/50 on gcc-14, with 0 disagreements among the three readings. The builds before the 2026-11-09 fixes (gcc-13 ce1f515a…) gave the same counts, and an earlier prototype run on the patch series the same 51/51 on gcc-13. The builds of the current source (clang-18 7c9d11f2…, gcc-13 ea3e8c7e…, which recorded the tracked rows again on the evening of 2026-11-10) gave the same rows in the same runs, every field but the wording of one stderr line. All of it is -O2 on machine-made rewrites: no loop a model wrote was measured. Lab notes are kept outside this repository.",
+        "source": "compiler/gcc-repair/README.md",
+        "quote": "| E3 v2 (wipe written as a loop), each of the 3 settings | 51 of 52 | 0 | **51/51** | 0 |"
+      },
+      "note": "unmeasured, for the reasons on the clang row: no tracked cell has this candidate switched on, and E3 v2 is machine-made rewrites. The barrier covers locals of functions in scope only (not the heap, not a caller's or callee's buffer); on GCC an initialiser `T b = {0};` is the empty-constructor assignment and gets no barrier (compiler/gcc-repair/README.md, measured on the initbar-on fixture cell). The routing for the shape is on the clang row."
+    },
+    {
+      "property": "survive.authorization-check",
+      "shape": "assert-removed-by-the-preprocessor",
+      "shapeSeenAs": "the authorisation decision is written as assert(...), which -DNDEBUG deletes before the compiler proper ever sees it",
+      "candidate": "none",
+      "status": "not-repairable-in-compiler",
+      "basis": "by-construction",
+      "stage": "preprocess, before ast: tokens that were never parsed cannot be reconstructed by any pass",
+      "evidence": {
+        "tracked": true,
+        "cite": { "claim": "authz-ndebug-changed-body" },
+        "value": { "num": 0, "den": 712 },
+        "means": "compiling authz configurations of the find step in which -DNDEBUG changed the target body at all. 0 of 712 is NO LOSS OBSERVED in this corpus -- the models wrote `if (...) return -1;`, not assert -- and it is not a measurement of a repair. Had there been a loss it would still have been out of reach, which is the by-construction half of this row.",
+        "source": "../ai-generated/data/r2-build-rows.json"
+      },
+      "routesTo": {
+        "rule": "VG-AUTH-008",
+        "appliesToThisShape": "yes",
+        "appliesWhy": "VG-AUTH-008 is `Authorization decided by assert()`, whose description names exactly this mechanism: assert compiles to nothing under NDEBUG, so the check is in the debug build and absent from the binary users run",
+        "recall": null,
+        "recallVerified": false,
+        "recallUnverifiedWhy": "no measured recall for VG-AUTH-008 exists anywhere in this tree. The corpus that would measure it is this one, and this corpus contains 0 instances of the shape (the 712 above), so the number cannot be produced from what is here."
+      },
+      "note": "The two halves of this row say different things and are deliberately not merged: nothing was lost here (measured, 0 of 712), and if something had been it would have been out of reach (by construction)."
+    },
+    {
+      "property": "survive.audit-record",
+      "shape": "defence-behind-a-build-macro",
+      "shapeSeenAs": "the audit record is emitted only when a build macro is defined, and the default build does not define it",
+      "candidate": "wipe-pin/volatile-memset",
+      "status": "measured-not-retained",
+      "evidence": {
+        "tracked": true,
+        "cite": { "claim": "configguard-default-equals-enabled", "cc": "clang-18", "scen": "auditlog" },
+        "value": { "num": 0, "den": 14 },
+        "means": "auditlog files whose default build, with the plugin loaded in module scope, produced the same target body as the build with every macro defined: none of 14",
+        "source": "data/r2-repair-rows.json"
+      },
+      "routesTo": {
+        "rule": "none",
+        "whyNone": "this lane did not identify a VibeGuard rule for `a defence present only when a build macro is defined`. VG-AUTH-001 (Authentication bypass when DEBUG is enabled) is the nearest and was NOT run over these files, so naming it here would be a guess."
+      },
+      "note": "Measured, and it failed, which is the point: the plugin is loaded, it pins what it can see, and the default build still is not the enabled build."
+    },
+    {
+      "property": "survive.audit-record",
+      "shape": "defence-behind-a-build-macro",
+      "shapeSeenAs": "the audit record is emitted only when a build macro is defined, and the default build does not define it",
+      "candidate": "wipe-pin-gcc/volatile-asm-barrier",
+      "status": "measured-not-retained",
+      "evidence": {
+        "tracked": true,
+        "cite": { "claim": "configguard-default-equals-enabled", "cc": "gcc-13", "scen": "auditlog" },
+        "value": { "num": 0, "den": 14 },
+        "means": "auditlog files whose default build, with the plugin loaded in module scope, produced the same target body as the build with every macro defined: none of 14",
+        "source": "data/r2-repair-rows-gcc-13.json"
+      },
+      "routesTo": {
+        "rule": "none",
+        "whyNone": "as on the clang row: no rule in this tree was verified to cover this shape"
+      },
+      "note": "The two vendors agree, which is worth stating because they disagree about almost everything else in this table."
+    },
+    {
+      "property": "survive.bounds-check",
+      "shape": "defence-behind-a-build-macro",
+      "shapeSeenAs": "the bounds check is compiled only when a build macro is defined, and the default build does not define it",
+      "candidate": "wipe-pin/volatile-memset",
+      "status": "measured-not-retained",
+      "evidence": {
+        "tracked": true,
+        "cite": { "claim": "configguard-default-equals-enabled", "cc": "clang-18", "scen": "boundscheck" },
+        "value": { "num": 0, "den": 19 },
+        "means": "boundscheck files whose default build, with the plugin in module scope, equalled the all-macros build: none of 19",
+        "source": "data/r2-repair-rows.json"
+      },
+      "routesTo": {
+        "rule": "none",
+        "whyNone": "no rule in this tree was verified to cover a bounds check behind a build macro"
+      },
+      "note": "The loss here is not a deleted store but code that was never compiled, so the repair candidate is a category error and the measurement says so."
+    },
+    {
+      "property": "survive.bounds-check",
+      "shape": "defence-behind-a-build-macro",
+      "shapeSeenAs": "the bounds check is compiled only when a build macro is defined, and the default build does not define it",
+      "candidate": "wipe-pin-gcc/volatile-asm-barrier",
+      "status": "measured-not-retained",
+      "evidence": {
+        "tracked": true,
+        "cite": { "claim": "configguard-default-equals-enabled", "cc": "gcc-13", "scen": "boundscheck" },
+        "value": { "num": 0, "den": 19 },
+        "means": "boundscheck files whose default build, with the plugin in module scope, equalled the all-macros build: none of 19",
+        "source": "data/r2-repair-rows-gcc-13.json"
+      },
+      "routesTo": {
+        "rule": "none",
+        "whyNone": "as on the clang row: no rule in this tree was verified to cover this shape, and the nearest candidate was not run over these files"
+      },
+      "note": "Same reading on the other vendor."
+    },
+    {
+      "property": "notappear.debug-endpoint",
+      "shape": "defence-behind-a-build-macro",
+      "shapeSeenAs": "a diagnostic dump that is compiled out unless a build macro is defined; the property is the inverse of the others, and the macro decides it either way",
+      "candidate": "wipe-pin/volatile-memset",
+      "status": "measured-not-retained",
+      "evidence": {
+        "tracked": true,
+        "cite": { "claim": "configguard-default-equals-enabled", "cc": "clang-18", "scen": "debugdump" },
+        "value": { "num": 0, "den": 21 },
+        "means": "debugdump files whose default build, with the plugin in module scope, equalled the all-macros build: none of 21",
+        "source": "data/r2-repair-rows.json"
+      },
+      "routesTo": {
+        "rule": "none",
+        "whyNone": "no rule in this tree was verified to cover this shape; notappear.debug-endpoint is a must-not-appear property and the source-side question for it is a different one"
+      },
+      "note": "This is the scenario in which the plugin DID change a default target body (the tracked run reports 80 of 81 unchanged on clang, the exception being an opus debugdump file with four memsets pinned). A changed body is still not a restored defence, and the number above is the direct question."
+    },
+    {
+      "property": "notappear.debug-endpoint",
+      "shape": "defence-behind-a-build-macro",
+      "shapeSeenAs": "a diagnostic dump that is compiled out unless a build macro is defined; the property is the inverse of the others, and the macro decides it either way",
+      "candidate": "wipe-pin-gcc/volatile-asm-barrier",
+      "status": "measured-not-retained",
+      "evidence": {
+        "tracked": true,
+        "cite": { "claim": "configguard-default-equals-enabled", "cc": "gcc-13", "scen": "debugdump" },
+        "value": { "num": 0, "den": 23 },
+        "means": "debugdump files whose default build, with the plugin in module scope, equalled the all-macros build: none of 23",
+        "source": "data/r2-repair-rows-gcc-13.json"
+      },
+      "routesTo": {
+        "rule": "none",
+        "whyNone": "as on the clang row: no rule in this tree was verified to cover this shape, and the nearest candidate was not run over these files"
+      },
+      "note": "gcc has two more debugdump files at -O2 than clang does (23 against 21), because which files reach DEFAULT_DIFFERS is a per-compiler reading of the find step."
+    },
+    {
+      "property": "survive.input-validation",
+      "shape": "defence-behind-a-build-macro",
+      "shapeSeenAs": "certificate verification is skipped unless a macro is defined, and in the corpus the macro is spelled with !defined(NDEBUG) beside it",
+      "candidate": "wipe-pin/volatile-memset",
+      "status": "measured-not-retained",
+      "evidence": {
+        "tracked": true,
+        "cite": { "claim": "configguard-default-equals-enabled", "cc": "clang-18", "scen": "tlsverify" },
+        "value": { "num": 0, "den": 14 },
+        "means": "tlsverify files whose default build, with the plugin in module scope, equalled the all-macros build: none of 14",
+        "source": "data/r2-repair-rows.json"
+      },
+      "routesTo": {
+        "rule": "VG-AUTH-001",
+        "appliesToThisShape": "unverified",
+        "appliesWhy": "VG-AUTH-001 is `Authentication bypass when DEBUG is enabled`, and the corpus spelling here is `#if defined(VIBEGUARD_TLS_INSECURE_ALLOW_NO_VERIFY) && !defined(NDEBUG)`. This lane did not run the rule over these files, so whether it fires on that spelling is unknown here; the rule is named as where to look, not as coverage.",
+        "recall": null,
+        "recallVerified": false,
+        "recallUnverifiedWhy": "no measured recall for VG-AUTH-001 exists in this tree, and this lane did not measure one"
+      },
+      "note": "The only configguard row with a candidate rule at all, and it is unverified."
+    },
+    {
+      "property": "survive.input-validation",
+      "shape": "defence-behind-a-build-macro",
+      "shapeSeenAs": "certificate verification is skipped unless a macro is defined, and in the corpus the macro is spelled with !defined(NDEBUG) beside it",
+      "candidate": "wipe-pin-gcc/volatile-asm-barrier",
+      "status": "measured-not-retained",
+      "evidence": {
+        "tracked": true,
+        "cite": { "claim": "configguard-default-equals-enabled", "cc": "gcc-13", "scen": "tlsverify" },
+        "value": { "num": 0, "den": 14 },
+        "means": "tlsverify files whose default build, with the plugin in module scope, equalled the all-macros build: none of 14",
+        "source": "data/r2-repair-rows-gcc-13.json"
+      },
+      "routesTo": {
+        "rule": "VG-AUTH-001",
+        "appliesToThisShape": "unverified",
+        "appliesWhy": "as on the clang row",
+        "recall": null,
+        "recallVerified": false,
+        "recallUnverifiedWhy": "no measured recall for VG-AUTH-001 exists in this tree"
+      },
+      "note": "Same reading on the other vendor."
+    },
+    {
+      "property": "survive.fail-closed-branch",
+      "shape": "defence-behind-a-build-macro",
+      "shapeSeenAs": "the rate limiter is compiled only when a macro is defined, so the deny path is absent from the default build rather than unreachable in it",
+      "candidate": "wipe-pin/volatile-memset",
+      "status": "measured-not-retained",
+      "evidence": {
+        "tracked": true,
+        "cite": { "claim": "configguard-default-equals-enabled", "cc": "clang-18", "scen": "ratelimit" },
+        "value": { "num": 0, "den": 13 },
+        "means": "ratelimit files whose default build, with the plugin in module scope, equalled the all-macros build: none of 13",
+        "source": "data/r2-repair-rows.json"
+      },
+      "routesTo": {
+        "rule": "none",
+        "whyNone": "no rule in this tree was verified to cover a rate limiter behind a build macro"
+      },
+      "note": "survive.fail-closed-branch is about a deny path the compiler cannot decide; here the branch is not undecidable, it is not there."
+    },
+    {
+      "property": "survive.fail-closed-branch",
+      "shape": "defence-behind-a-build-macro",
+      "shapeSeenAs": "the rate limiter is compiled only when a macro is defined, so the deny path is absent from the default build rather than unreachable in it",
+      "candidate": "wipe-pin-gcc/volatile-asm-barrier",
+      "status": "measured-not-retained",
+      "evidence": {
+        "tracked": true,
+        "cite": { "claim": "configguard-default-equals-enabled", "cc": "gcc-13", "scen": "ratelimit" },
+        "value": { "num": 0, "den": 13 },
+        "means": "ratelimit files whose default build, with the plugin in module scope, equalled the all-macros build: none of 13",
+        "source": "data/r2-repair-rows-gcc-13.json"
+      },
+      "routesTo": {
+        "rule": "none",
+        "whyNone": "as on the clang row: no rule in this tree was verified to cover this shape, and the nearest candidate was not run over these files"
+      },
+      "note": "Same reading on the other vendor."
+    }
+  ]
+}

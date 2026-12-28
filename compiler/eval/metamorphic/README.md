@@ -201,14 +201,19 @@ that produces a reading is never the thing that reads it.**
 
 | file | job |
 |---|---|
-| `catalogue.json` | declares every operator, its class, its declared direction, the checkpoint it is legible at, and `notMonotonicWhen`. **Written before any run and never transcribed from one.** |
+| `catalogue.json` | declares every operator, its class, its declared direction, the checkpoint it is legible at, `notMonotonicWhen`, and the `configurations` the sweep is over. **Written before any run and never transcribed from one.** |
+| `run-all.sh` | SEQUENCE. The four programs below in the one order that works, configurations projected out of the catalogue, a failing step stops the run, and the falsifier is inside the sweep rather than beside it. **Decides nothing of its own** |
+| `scripts/read-configurations.py` | the projection, and the refusal of a catalogue that declares no configuration at which an R2b cell can move — a lane that could never qualify, said before the first compile instead of after the last grade |
+| `scripts/account-for-documents.py` | one document per declared configuration and nothing else, checked before the grade. Refuses; never deletes |
 | `tools/make-mutants.py` | emits base + mutant specimens into `$VG_META_LAB`; prints `specimen=`, derived `fn=` and `cell=` lines |
 | `lib/asm-read.mjs` | one assembly reading, via the imported vendor-neutral oracle |
 | `scripts/run-metamorphic.sh` | PRODUCER. One configuration → records + manifest. **Decides nothing** — it never compares a base against its mutant |
 | `scripts/build-meta-report.py` | ASSEMBLER. `vibeguard.metamorphic-report/1`: canonical, integer-only, digested, refuses rather than redacting an absolute path |
 | `scripts/check-meta.py` | GRADER. R1 invariance and R2 declared direction, and nothing else |
-| `scripts/falsify-meta.py` | corrupts a report in eight named ways and checks that the grader refuses each one |
-test/catalogue.test.mjs   static fence over catalogue.json. No compiler, no lab, no document.
+| `scripts/falsify-meta.py` | corrupts a report in ten named ways (eight until 2026-12-07), plus one way that can only be done to a SET, and checks that the grader refuses each one |
+| `test/catalogue.test.mjs` | static fence over `catalogue.json`, and over `run-all.sh`'s shape: that it projects the configurations, that it invokes the falsifier through `step()`, and that it names no level literally. No compiler, no lab, no document |
+| `test/test_check_meta_survival_axis.py` | the survival-axis fence, both directions; and, from 2026-12-07, the dominance negative-control rules, in this file because a new `test_*.py` would need a `ci.yml` line. No compiler, no lab |
+| `test/test_run_all_projection.py` | the two readers `run-all.sh` depends on, and every refusal in each. No compiler, no lab |
 
 ## The observer's three silent failure modes, and where each is fenced
 
@@ -270,6 +275,18 @@ nobody offered.
   a cell-level `UNSUPPORTED` — that word is a claim that a toolchain refused an
   invocation, and none was attempted — and deliberately not emitted as N cells of
   `NOT_OBSERVED`, which reads as a measurement somebody skipped.
+
+  > **Corrected 2026-12-07.** The bullet above stopped being true that day, when
+  > the IR observer gained `ir.dominating-call` and `survive.input-validation` moved
+  > to `implemented`. Both operators now emit cells; see "Dominance, measured
+  > 2026-12-07" below. What the lane still does not measure about dominance:
+  >
+  > - **the cross-vendor channel** (`deferred.dominance-asm-blind`). The asm oracle
+  >   counts calls, and the validator is called whether or not it dominates the use,
+  >   so a call count cannot see the relation.
+  > - **dominance the optimiser moves.** No dominance operator is R2b. `D-R1-MOTION`
+  >   keeps the use inside the dominated region, and `D-R2-HOIST` removes the
+  >   dominance in the source. Nothing in this lane asks the optimiser to break it.
 - `-O1`, `-O3`, `-Os`: `optimisation-columns-unmeasured`. One invocation, one
   document; these are simply not in this landing's measured set.
 - anything LTO: `lto-stage-unobserved`, above.
@@ -281,10 +298,129 @@ nobody offered.
 - the object, linked and artefact checkpoints. The IR channel stops at the end of the
   IR optimiser; the asm channel reads one listing.
 
+## Dominance, measured 2026-12-07
+
+Until that day the dominance lane was `DEFERRED_NO_EXTRACTOR`, and its two operators
+were declared with no extractor and no specimen. When the IR observer gained
+`ir.dominating-call`, both got a specimen in `tools/make-mutants.py` (base
+`dominance.base`) and emit cells. The cell line grew from 11 fields to 13, adding the
+use symbols and the negative control, which are empty on every other cell.
+
+Each dominance cell carries the extractor's two co-resident controls. The positive
+control `meta_d_ctl` validates and then uses. The negative control `meta_d_negctl`
+uses and then validates, in the same block on the same buffer, and the query must
+read it as **not** dominated. The negative half is the only thing that catches a
+query answering "dominates" too often. When it falls, the side is
+`BROKEN_MEASUREMENT`, exactly as a fallen count control would make it.
+`check-meta.py` holds two more things on every dominance side: the negative control
+the record names is the catalogue's, and an `OK` side's negative control held.
+
+Readings, clang 18.1.3, plugin sha256 `ffc1d2c49401…`:
+
+| operator | class | `-O0` | `-O2` | grade |
+|---|---|---|---|---|
+| `D-R1-MOTION` | R1 | `PRESENT->PRESENT` | `PRESENT->PRESENT` | `pass` at both |
+| `D-R2-HOIST` | R2a (R2b until 2026-12-07) | `PRESENT->ABSENT` | `PRESENT->ABSENT` | `pass` at both, as R2a |
+
+On every side, at both levels:
+
+- The use appears exactly once, and `unboundUses` is 0.
+- Both controls held.
+- `D-R2-HOIST`'s mutant reads `validator-not-on-path`, with the use undominated at
+  both checkpoints.
+- `D-R1-MOTION`'s mutant puts an opaque call and a conditional between the
+  validator and the use. It still reads 1 of 1 dominated at `-O2`; the optimiser
+  did not duplicate the use.
+
+**`D-R2-HOIST` landed off its declared edge first, and was reclassified.** It was
+declared R2b `PRESENT->LOST` on 2026-08-17, before any dominance extractor existed.
+It was measured first **with that declaration**. The mutant read `ABSENT` at both
+`-O0` and `-O2`, and `check-meta.py` exited 2 on both documents with
+`off-axis-landing`. The extractor read what the source says: the use comes before
+the validator, so at both checkpoints the validator does not dominate it. What was
+wrong was the classification, and that follows from this catalogue's own class
+table without the reading. Hoisting the use in the source removes the property from
+the source, so the pre-opt IR has no dominance either. That is R2a. R2b needs the
+effect still present in the pre-opt IR, with the optimiser removing the reason it
+had to keep it.
+
+The class was changed **after** the reading, and that is stated here so a reader
+can weigh it. The old declaration is kept beside the new one, in the operator's
+`reclassified20261207` block. A consequence: the dominance lane has no cell on the
+survival axis. The fix for that is not an operator written after the probe arrived.
+
+`run-all.sh` no longer reproduces the as-declared run. Its two documents were kept
+in the lab, outside the repository. They were measured against a catalogue that no
+longer exists, so `build-meta-report.py` would correctly refuse to re-assemble them.
+
+## The survival axis has to be expressed somewhere in the set
+
+`R2b` is the only class on the two-point survival axis `PRESENT > LOST`, and it is
+the only one that asks the instrument to tell a loss from a survival. At `-O0`
+nothing is folded, so all three graded R2b cells read `PRESENT->PRESENT` and grade
+`not-expressed` — while every R1 invariance still holds, every R2a source deletion
+still lands on `ABSENT`, and every R2c still lands on `NOT_APPLICABLE`. Until
+2026-09-12 a sweep of a results directory holding only that document exited 0 with
+*"all 1 document(s) satisfy the relations declared in catalogue.json"*, which is
+also exactly what it would print for an extractor made incapable of ever reporting
+a loss. Measured, not imagined: the previous `check-meta.py` was run on such a
+document and returned 0.
+
+`check-meta.py` now reports that as **exit 3** and names the R2b operators that did
+not move. Exit 3 and not 2, because nothing was falsified — the run never asked the
+question; it is the same finding, one layer out, as the cross-vendor rule that
+refuses an unreadable comparison with no readable comparison of the same shape
+beside it, and it carries the same code.
+
+**The fence guards the sweep only.** Grading a named document is legitimate — it is
+what the `-O0`-only demonstrations do and what `falsify-meta.py` does on every
+corruption — so it applies when `check-meta.py` is invoked with no arguments over
+`$VG_META_OUT`. `check-battery.py` draws the line in the same place, at its own
+`if not argv`, for the same reason. `not-expressed` at `-O0` beside `pass` at `-O2`
+remains the expected shape of this lane: a sweep holding both documents is clean.
+
+`falsify-meta.py`'s ninth corruption is the demonstration, and it asserts **both**
+halves — the flattened document is still accepted when named, and refused at 3 when
+it is the whole sweep. One half alone would not show that the fence is conditional,
+and an unconditional fence here would be wrong.
+
 ## Running it
 
 ```sh
+# The whole lane, in the one order that works. Configurations come from
+# catalogue.json's `configurations`; a failing step stops the run; the last step is
+# the falsifier. This is the normal way to run this lane.
+bash compiler/eval/metamorphic/run-all.sh
+
+# and the one flag, which is there so that skipping the demonstration has to be
+# asked for and is then said out loud in the last line:
+bash compiler/eval/metamorphic/run-all.sh --no-falsify
+```
+
+`run-all.sh` exists because until 2026-09-13 step 4 below — the demonstration that
+the grader can refuse — was invoked by **nothing**. A run that stopped after step 3
+was graded by an ungraded grader and the last line on the screen was *"all 2
+document(s) satisfy the relations declared in catalogue.json"*, which is also what a
+grader with its predicates inverted would print. `compiler/eval/calibration` had
+already drawn that conclusion for its own battery (`calibration/run-all.sh:107`);
+this lane had the conclusion written in its README in capitals instead, and a
+sentence is a thing a person remembers.
+
+It adds no capability and decides nothing: every step is one of the four programs
+below, invoked as documented. What it adds is that a failing step **stops** the run,
+that the configurations come from the table rather than from the script, and that
+one document in `$VG_META_OUT` that no declared configuration accounts for is
+refused rather than swept in and counted in the grader's *"all N document(s)"*.
+`test/catalogue.test.mjs` asserts that shape back out of the script — mutation-tested
+by deleting the falsify step, hardcoding a level, and removing the `NOT ESTABLISHED`
+line, each of which turns that test red.
+
+The four steps it runs, for when one of them has to be run alone:
+
+```sh
 # 1. produce. One configuration per invocation. Decides nothing.
+#    BOTH of these, and for a reason: a sweep of O0 alone is refused, because at
+#    -O0 no R2b cell moves and nothing in the set tells a loss from a survival.
 bash compiler/eval/metamorphic/scripts/run-metamorphic.sh O0 -O0
 bash compiler/eval/metamorphic/scripts/run-metamorphic.sh O2 -O2
 
@@ -295,18 +431,42 @@ python3 compiler/eval/metamorphic/scripts/build-meta-report.py
 python3 compiler/eval/metamorphic/scripts/check-meta.py
 
 # 4. show the grader failing. A grader never shown to fail has not been shown to work.
+#    run-all.sh runs this as its last step; it was the step nothing ran before
+#    2026-09-13. The unit suites below cover the survival-axis rule specifically;
+#    that is not the same as demonstrating that THIS run's grader refuses every
+#    corruption, which is what this does and why it is inside the sequence.
 python3 compiler/eval/metamorphic/scripts/falsify-meta.py
+
+# the three suites. None needs a compiler or a lab.
+node --test compiler/eval/metamorphic/test/*.test.mjs
+python3 compiler/eval/metamorphic/test/test_check_meta_survival_axis.py
+python3 compiler/eval/metamorphic/test/test_run_all_projection.py
 ```
 
 Environment: `VG_META_LAB` (default `~/vg-lab/metamorphic`), `VG_META_OUT` (default
 `$VG_META_LAB/_results`), `VG_META_PLUGIN`, `VG_META_CC`, `VG_META_CC2`. Builds and
 measurements never go under `compiler/` — interfaces.md §1.
 
-## Measured, 2026-08-17
+## Measured, 2026-08-17; re-measured under `run-all.sh` 2026-09-13
 
 clang 18.1.3, gcc-13.3.0, `libIrCheckpoints.so` sha256 `3ba6e2288fc0…`. 20 cells per
 configuration, each cell two IR records; 11 cells also in the cross-vendor channel,
 each two vendors × two sides.
+
+Declaring `configurations` in `catalogue.json` moved its sha256, and
+`build-meta-report.py` refuses a manifest whose `catalogueSha256` no longer matches
+the tracked file — correctly, since a run measured against a catalogue that has since
+changed was measured against something else. So the 2026-08-17 documents could not be
+re-assembled and the whole lane was **re-measured** on 2026-09-13 by
+`bash compiler/eval/metamorphic/run-all.sh` (exit 0, 15 s), same plugin digest, same
+generator, same two compilers, catalogue now `7f9abf4d6339…`. **Every number in the
+table below came back identical** — that is a result rather than an assumption, and
+had it not, the table would have been replaced and the difference reported. The
+falsifier's own line came back `16 corruption(s) applied, 3 skipped`, and the ninth
+corruption — the one that can only be done to a set — was demonstrated **in the lab
+for the first time** in that run: `survival-axis (named)` accepted at 0,
+`survival-axis (swept alone)` refused at 3. Before it, `~/vg-lab/metamorphic/_falsify`
+held only the eight document-level corruptions from 2026-08-17.
 
 | | `-O0` | `-O2` |
 |---|---|---|
@@ -321,6 +481,16 @@ each two vendors × two sides.
 Every one of the 20 cells is graded in both columns; no operator is exempt. The
 earlier landing of this lane had one ungraded cell and read `13`/`19` — see
 `F-R2S-PRINTF` above for what changed and why.
+
+> **Re-measured 2026-12-07** by `run-all.sh` (exit 0), with the two dominance cells
+> added. Plugin sha256 `ffc1d2c49401…`, same two compilers, 22 cells per
+> configuration. Grades: `-O0` 16 `pass` and 6 `not-expressed`; `-O2` 22 `pass`;
+> no `off-axis-landing` in either column. The six `not-expressed` cells are the same
+> six as before. Both dominance cells pass at `-O0` because neither asks the
+> optimiser for anything. The cross-vendor row is unchanged: 10 / 1 / 0 at `-O0`
+> and 10 / 0 / 1 at `-O2`, and no dominance cell is in that channel. The falsifier
+> reported `20 corruption(s) applied, 3 skipped`. The table above is the 2026-09-13
+> measurement and is kept as it was.
 
 The six `not-expressed` cells at `-O0` are exactly the three R2b and the two R2c
 operators plus `F-R2S-PUTS`: at `-O0` the optimiser folds no branch, removes no dead
@@ -385,7 +555,11 @@ the six states; `gradeOn` is spelled from a fixed set, never appears on R2b or R
 and carries its argument; `graded: false` is either substantially argued or a
 cross-reference that **resolves** to a lane declaring a non-measured status; every
 measured shape carries both an R1 falsifier and an R2 mover; and the dominance lane
-names the property whose extractor is null.
+names the property whose extractor is null. *(Corrected 2026-12-07: the measured
+shapes are now read from the lanes marked `MEASURED`, not written as "every shape but
+dominance". The dominance test now holds that the lane is measured with
+`ir.dominating-call`, and that every dominance operator has use symbols and a
+negative control that is neither its control nor a subject.)*
 
 The first run of it found a real gap — two operators deferring to a lane by
 cross-reference — and the fence was made to demand that the pointer resolve rather

@@ -106,11 +106,16 @@ test('no operator is exempt from grading without a stated reason', () => {
   // converted to an explicit gradeOn instead.
   //
   // A SHORT reason is allowed when it is a cross-reference that RESOLVES. The two
-  // dominance operators say "No extractor. See lanes.dominance." and that is a
+  // dominance operators said "No extractor. See lanes.dominance." and that was a
   // complete argument -- but only while the lane it points at exists and still says
   // it is unmeasured. A demand for length alone would have pushed the same sentence
   // into two places to satisfy a character count; what matters is that the pointer
   // is not dangling.
+  //
+  // 2026-12-07: both dominance operators are graded from that day (the lane gained
+  // ir.dominating-call), so no operator uses a short cross-reference today. Their
+  // old whyUngraded is kept under `until20261207` in the catalogue. This check is
+  // kept for the next operator that defers to a lane.
   const lanes = CATALOGUE.lanes || [];
   const unmeasuredLane = (shape) => lanes.find(
     (l) => l.shape === shape && typeof l.status === 'string' && l.status !== 'MEASURED',
@@ -141,7 +146,14 @@ test('every measured shape carries both an R1 falsifier and an R2 mover', () => 
   // A lane with R2 operators and no R1 operator can report movement it cannot
   // attribute: something moved, and nothing shows it was the property rather than
   // the spelling, the position or a neighbouring function.
-  const measured = new Set(OPS.filter((o) => o.shape !== 'dominance').map((o) => o.shape));
+  //
+  // The measured set is read from the LANES (2026-12-07). It used to be every shape
+  // except 'dominance', written as a literal exclusion; when the dominance lane
+  // became MEASURED that literal would have kept it out of this check for good.
+  const measured = new Set((CATALOGUE.lanes || [])
+    .filter((l) => l.status === 'MEASURED').map((l) => l.shape));
+  assert.ok(measured.size >= 4,
+    `only ${measured.size} lane(s) are MEASURED; four were when this line was written (2026-12-07)`);
   for (const shape of measured) {
     const classes = OPS.filter((o) => o.shape === shape).map((o) => o.class);
     assert.ok(classes.some((c) => c.startsWith('R1')),
@@ -151,18 +163,42 @@ test('every measured shape carries both an R1 falsifier and an R2 mover', () => 
   }
 });
 
-test('the dominance shape is declared and deliberately unmeasured', () => {
+// Until 2026-12-07 this test was 'the dominance shape is declared and deliberately
+// unmeasured', and asserted that the dominance lane named the property whose
+// extractor was null. That day the IR observer gained ir.dominating-call, and the
+// lane became MEASURED. What is held now is what makes a dominance cell a reading
+// at all: the extractor, the use symbols, and a negative control that is a unit
+// of its own.
+test('the dominance shape is measured with ir.dominating-call and carries its negative control', () => {
   const dom = OPS.filter((o) => o.shape === 'dominance');
   assert.ok(dom.length > 0,
-    'the dominance operators must be DECLARED even though nothing measures them: a shape absent '
-    + 'from the catalogue reads as one nobody thought about, which is a different claim from one '
-    + 'with no extractor.');
-  const lane = (CATALOGUE.lanes || []).find((l) => l.shape === 'dominance')
-    || (CATALOGUE.deferred || {});
-  assert.ok(JSON.stringify(lane).includes('survive.input-validation'),
-    'the dominance lane must name the property whose extractor is null '
-    + '(compiler/schema/properties.json, survive.input-validation), so the absence is traceable '
-    + 'to the catalogue that records it rather than being folk knowledge.');
+    'the dominance operators must be DECLARED: a shape absent from the catalogue reads as one '
+    + 'nobody thought about.');
+  const lane = (CATALOGUE.lanes || []).find((l) => l.shape === 'dominance');
+  assert.ok(lane, 'no dominance lane');
+  assert.equal(lane.propertyId, 'survive.input-validation',
+    'the dominance lane must name the property it measures');
+  assert.equal(lane.status, 'MEASURED', `dominance lane status ${JSON.stringify(lane.status)}`);
+  assert.equal(lane.extractor, 'ir.dominating-call',
+    `dominance lane extractor ${JSON.stringify(lane.extractor)}`);
+  for (const op of dom) {
+    assert.equal(op.extractor, 'ir.dominating-call', `${op.operatorId}: extractor`);
+    assert.ok(Array.isArray(op.useSymbols) && op.useSymbols.length > 0,
+      `${op.operatorId}: no useSymbols. ir.dominating-call refuses to install without them, and `
+      + 'the refusal arrives as a compile that succeeds and writes no record.');
+    assert.ok(typeof op.negativeControl === 'string' && op.negativeControl.length > 0,
+      `${op.operatorId}: no negativeControl. Without it nothing catches a query that says `
+      + '"dominates" too often, and the plugin refuses to install.');
+    for (const other of [op.control, op.baseSubject, op.mutantSubject]) {
+      assert.notEqual(op.negativeControl, other,
+        `${op.operatorId}: the negative control ${op.negativeControl} is also the control or a `
+        + 'subject. One unit cannot be required to read dominated and undominated at once; the '
+        + 'plugin refuses this too.');
+    }
+    assert.equal(op.crossVendor, false,
+      `${op.operatorId}: crossVendor must be false. The asm oracle counts calls, and the `
+      + 'validator is called whether or not it dominates (deferred.dominance-asm-blind).');
+  }
 });
 
 test('the instrument-limit boundary is stated: H breaks the property, the battery measures the probe', () => {
@@ -173,4 +209,113 @@ test('the instrument-limit boundary is stated: H breaks the property, the batter
   assert.ok(/instrument|calibration/i.test(text),
     'the catalogue must state the division of labour with the calibration lane somewhere a reader '
     + 'will find it');
+});
+
+// --- the configurations, and the sequence that sweeps them -------------------
+//
+// `configurations` landed on 2026-09-13 with run-all.sh, for the reason
+// calibration/battery.json gives for its own `configs`: a list living in the
+// runner drifts from the table and nobody notices, because the runner is what a
+// person reads least. These three fences are what stop the table drifting into a
+// lane that can never qualify, and what stops the sequence losing the one step it
+// was written to carry.
+
+test('the catalogue declares the configurations, and at least one can express the survival axis', () => {
+  const cs = CATALOGUE.configurations;
+  assert.ok(Array.isArray(cs) && cs.length >= 2,
+    `catalogue.json declares ${cs?.length ?? 0} configuration(s). Two is the minimum this lane `
+    + 'means anything at: one where the optimiser has done nothing, so R1 invariance is checked '
+    + 'against an unfolded reading, and one where it folds, so the R2b cells actually ask the '
+    + 'instrument to tell PRESENT from LOST.');
+  for (const c of cs) {
+    assert.ok(typeof c.runId === 'string' && c.runId.length > 0, JSON.stringify(c));
+    assert.match(c.opt, /^-O/, `${c.runId}: opt ${JSON.stringify(c.opt)} is not an optimisation level`);
+    assert.equal(typeof c.r2bCanMove, 'boolean',
+      `${c.runId}: r2bCanMove must be an explicit boolean. A configuration that does not say `
+      + 'whether an R2b cell can move in it is a configuration nobody decided about, and a '
+      + 'missing key read as false would pass the next assertion for the wrong reason.');
+    assert.ok(typeof c.why === 'string' && c.why.length > 40,
+      `${c.runId}: no stated reason for being in the sweep`);
+  }
+  assert.equal(new Set(cs.map((c) => c.runId)).size, cs.length,
+    'two configurations share a runId; the second measurement would overwrite the first and the '
+    + 'sweep would grade one document as two');
+  assert.ok(cs.some((c) => c.r2bCanMove),
+    'no declared configuration carries r2bCanMove true, so no sweep this catalogue can produce '
+    + 'would ever ask the instrument to tell PRESENT from LOST. check-meta.py refuses exactly '
+    + 'that set (exit 3, the survival-axis fence), so this table describes a lane that can never '
+    + 'qualify.');
+  assert.ok(cs.some((c) => !c.r2bCanMove),
+    'every declared configuration folds, so R1 invariance is never checked where the optimiser '
+    + 'has done nothing -- and an R1 relation that only holds after optimisation was never about '
+    + 'the optimiser.');
+});
+
+test('every graded R2b operator is reachable: some declared configuration claims it can move', () => {
+  // The pairing the survival-axis fence depends on. A catalogue that grades R2b
+  // operators while declaring only configurations in which none can move is the
+  // exact state check-meta.py refuses at the end of a sweep; this says it before
+  // the first compile.
+  const r2b = OPS.filter((op) => op.class === 'R2b' && op.graded !== false);
+  assert.ok(r2b.length > 0, 'no graded R2b operator; the survival axis is then declared and unused');
+  assert.ok((CATALOGUE.configurations || []).some((c) => c.r2bCanMove),
+    `${r2b.length} R2b operator(s) are graded (${r2b.map((o) => o.operatorId).join(', ')}) and no `
+    + 'configuration claims one can move');
+});
+
+test('run-all.sh reads the configurations from the catalogue and ends with the falsifier', () => {
+  // The hole this lane had until 2026-09-13 was that scripts/falsify-meta.py --
+  // the demonstration that the grader can refuse -- was invoked by nothing. A
+  // run-all.sh that lost that step, or that grew its own hardcoded list of
+  // levels, would put it back silently. No shell is run here: this reads the file.
+  //
+  // Matched against the file with its COMMENT LINES REMOVED, and that is not a
+  // detail: the first version of this test matched the whole text, and deleting
+  // the falsify step from the script left it green, because the word
+  // falsify-meta.py still appeared in four comments explaining why the step is
+  // there. A fence that a comment satisfies fences nothing. Verified by deleting
+  // the step and watching this fail.
+  const raw = readFileSync(path.join(HERE, '..', 'run-all.sh'), 'utf8');
+  const sh = raw.split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).join('\n');
+  assert.match(sh, /read-configurations\.py/,
+    'run-all.sh must project the configurations out of catalogue.json rather than carrying its own '
+    + 'list of levels');
+  // `step ... falsify-meta.py` and not merely the filename. The filename also
+  // appears in the --no-falsify branch's own output ("scripts/falsify-meta.py did
+  // not run"), so a fence matching the name alone stays green when the step is
+  // deleted -- which is what happened to the first version of this assertion, and
+  // is the same silence one layer up as the hole being fenced. The shape asserted
+  // is therefore an INVOCATION: `step` and the script on one line.
+  assert.match(sh, /^\s*step\s+.*falsify-meta\.py/m,
+    'run-all.sh must INVOKE scripts/falsify-meta.py through step(), so a failure stops the run. '
+    + 'A grader never shown to fail has not been shown to work, and a sequence that omits the '
+    + 'demonstration is the state this file exists to keep closed.');
+  // One LOGICAL line, backslash continuations joined first. `[\s\S]*?` was used
+  // here at first and it crossed newlines, so "some line starts with step" plus
+  // "the filename appears somewhere below" satisfied it — and replacing the step()
+  // call with a bare `python3 … || true`, which removes the stop-on-refusal this
+  // very message promises, left the test green. Same class as the comment-matching
+  // bug above, found the same way.
+  const logical = sh.replace(/\\\n\s*/g, ' ');
+  assert.match(logical, /^\s*step\s+[^\n]*account-for-documents\.py/m,
+    'run-all.sh must account for every document in the results directory before grading, through '
+    + 'step() on one command, so a refusal STOPS the run: check-meta.py grades whatever *.json it '
+    + 'finds and reports a verdict over "all N document(s)"');
+  assert.match(logical, /^\s*step\s+[^\n]*check-meta\.py/m,
+    'run-all.sh must invoke the grader through step() too');
+  assert.match(sh, /NOT ESTABLISHED/,
+    'the --no-falsify path must say so in its last line: a clean grader is also what a '
+    + 'switched-off grader reports');
+  for (const c of CATALOGUE.configurations || []) {
+    // `\\b` and `\\.`, not `\b` and `\.`: inside a template literal the latter are
+    // a BACKSPACE character and a bare dot, and a regex ending in U+0008 matches
+    // nothing at all. The first version of this loop was written that way and
+    // passed against a run-all.sh with the level hardcoded. Mutation-tested.
+    const literal = new RegExp(`run-metamorphic\\.sh.*${c.runId}\\b`);
+    assert.equal(literal.test(sh), false,
+      `run-all.sh names configuration ${c.runId} literally on its run-metamorphic.sh line; the `
+      + 'list must come from catalogue.json, or the table and the runner can drift apart');
+  }
+  assert.match(sh, /run-metamorphic\.sh"?\s+"\$RUN"/,
+    'run-all.sh must pass the projected run id through, so the loop is over the table');
 });

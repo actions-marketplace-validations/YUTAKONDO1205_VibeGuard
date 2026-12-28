@@ -277,9 +277,11 @@ jobs:
   # it); what was inside the boundary was not.
   #
   # SCOPE, STATED RATHER THAN IMPLIED. This job runs the Node suites. The C++
-  # components — the Clang frontend gate and the two LLVM passes — need cmake and
-  # llvm-18-dev and are NOT built here. A green tick on this job means the Node
-  # side is exercised, not that the toolchain is.
+  # components — the Clang frontend gate, the two LLVM observer passes and the
+  # repair plugin under compiler/llvm-repair — need cmake and llvm-18-dev and are
+  # NOT built here. A green tick on this job means the Node side is exercised, not
+  # that the toolchain is. The native-plugins job below is the other half: it
+  # builds every C++ component and runs the plugins' fixture loops.
   # NOTE ON THE JOB NAME. It does not repeat the directory's name, and that is
   # not stylistic: the naming guard treats that word as legitimate only under the
   # directory itself and in the two git dotfiles that have to spell it, so a job
@@ -299,10 +301,17 @@ jobs:
       # themselves when there is none. Installing it is the difference between
       # asserting something and showing a green tick over a skipped suite; the
       # step after this one fails the job if they skipped anyway.
-      - name: Install clang-18
+      # clang-17 is here for the same reason, for a different suite. The version
+      # ladder's exit-code tests spawn the real runner, and the one that matters
+      # most -- a run whose obtained rungs hold NO anchor rung must exit 2 rather
+      # than publish an unanchored ladder at 0 -- needs a rung of the declared
+      # ladder that is NOT the pinned pair. With clang-18 alone that test skips,
+      # and the guard it protects would be green here while never having run. It
+      # is not used to measure anything; any non-pinned rung would do.
+      - name: Install clang-18 and a second rung
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-18
+          sudo apt-get install -y clang-18 clang-17
 
       # The glob is unquoted so the SHELL expands it, not node. Passing the
       # directory is what the component's README says, and it throws
@@ -395,6 +404,24 @@ jobs:
       # they would also run in the main job; they are in this one because this is
       # where every other `compiler/` suite already lives, and one list is easier
       # to keep honest than two.
+      # The elf-verifier suite's real-binary cases read a 24-row hardening matrix
+      # that artefact-fixtures.sh builds (gcc, readelf, objcopy, python3 and a
+      # static libc, all on ubuntu-latest). Without it 29 cases skipped here --
+      # skipped, not failed, which is the convention those two files chose -- so
+      # the suite went green on a runner without ever reading a real artefact.
+      # Built here and named with VG_ART_MATRIX_REQUIRED=1 (2026-12-07), which
+      # turns "no matrix found" into a failure. Measured under WSL (gcc-13 13.3.0,
+      # binutils 2.42): elf-verifier 284 cases, 0 skipped, with the matrix.
+      - name: Build the elf-verifier fixture matrix
+        run: |
+          set -eu
+          bash compiler/elf-verifier/artefact-fixtures.sh "$RUNNER_TEMP/artefact-matrix" > "$RUNNER_TEMP/artefact-matrix.log"
+          n=$(ls "$RUNNER_TEMP/artefact-matrix/bin" | wc -l)
+          echo "artefact matrix: $n file(s) in bin/"
+          [ "$n" -gt 0 ] || { echo "::error::artefact-fixtures.sh built nothing"; exit 1; }
+          echo "VG_ART_MATRIX=$RUNNER_TEMP/artefact-matrix/bin" >> "$GITHUB_ENV"
+          echo "VG_ART_MATRIX_REQUIRED=1" >> "$GITHUB_ENV"
+
       - name: compiler/ suites that reach no other runner
         run: |
           set -eu
@@ -415,4 +442,671 @@ jobs:
           run_suite observer              compiler/pass-instrumentation/observer/test/*.test.mjs
           run_suite calibration           compiler/eval/calibration/test/*.test.mjs
           run_suite metamorphic           compiler/eval/metamorphic/test/*.test.mjs
+          run_suite ai-generated          compiler/eval/ai-generated/test/*.test.mjs
+          run_suite repair-loop           compiler/eval/repair-loop/test/*.test.mjs
           run_suite elf-verifier          compiler/elf-verifier/test/*.test.mjs
+          # The seven add-on lanes (A1-A7, 2026-09-12). Five of them are new
+          # directories that reach no other runner at all; without these lines
+          # their assertions would run only by hand. They need no compiler: the
+          # graders, ladders and rate tables are pure functions over recorded
+          # readings, and the one child process any of them spawns is node
+          # itself (actuarial's --check). The measuring halves of the same lanes
+          # do need clang/gcc and are deliberately NOT run here -- they are lab
+          # runs, and a CI job that shelled out to a toolchain to produce
+          # research readings would be publishing measurements nobody reviewed.
+          run_suite residue-tracer       compiler/eval/residue-tracer/test/*.test.mjs
+          run_suite spike                compiler/eval/spike/test/*.test.mjs
+          run_suite version-ladder       compiler/eval/version-ladder/test/*.test.mjs
+          run_suite actuarial            compiler/eval/actuarial/test/*.test.mjs
+          run_suite lto-window           compiler/eval/lto-window/test/*.test.mjs
+          # oracle-agreement compares the shared differential oracle against the
+          # IR observer. Its suite is the same shape as the four above: the table
+          # arithmetic, the exclusion rule and the -O0 separation over synthetic
+          # rows, plus the README guards. Nothing here loads the plugin.
+          run_suite oracle-agreement     compiler/eval/oracle-agreement/test/*.test.mjs
+          # fold turns a sentence that was on the public site with no evidence in
+          # this tree into a measured one: three functions meaning different
+          # things, byte-identical, with a control that reads a different field
+          # and must not fold. Its suite reads the tracked rows and the
+          # disassembly parser only -- the measuring half needs clang and gcc and
+          # stays a lab run, like the lanes above.
+          run_suite fold                 compiler/eval/fold/test/*.test.mjs
+          # second-vendor grew a test directory on 2026-09-12 with the controls
+          # receipt: run-second-vendor.mjs used to print a table whether or not
+          # the controls had passed, because the order was a sentence in a README
+          # and nothing read it. The suite is pure -- it hashes strings and reads
+          # synthetic receipts -- and scripts/ci-suite-coverage.test.mjs is what
+          # found that this line was missing.
+          run_suite second-vendor        compiler/eval/second-vendor/test/*.test.mjs
+          # WipePinGcc's Node suites need no plugin and no gcc: asm-presence
+          # reads synthetic listings through the shared oracle, corpus-smoke
+          # tests the smoke runner's pure row selection and body delta. The
+          # suites that do need the plugin run in native-plugins below.
+          run_suite gcc-repair            compiler/gcc-repair/test/*.test.mjs
+          # The generalised wipe-detection study (prereg.json in that
+          # directory). base: the statement parser over recorded AST JSON, the
+          # cell cache over recorded listings, and the fence that keeps spelling
+          # tables out of every detector lane. corpus: the transforms, the
+          # samplers and the plant tools over synthetic inputs and tracked r2
+          # files; its one child process is node. labels: the agreement and
+          # freeze arithmetic plus the tracked agreement record. No compiler.
+          run_suite gw-base               compiler/eval/generalized-wipe/base/test/*.test.mjs
+          run_suite gw-corpus             compiler/eval/generalized-wipe/corpus/test/*.test.mjs
+          run_suite gw-labels             compiler/eval/generalized-wipe/labels/test/*.test.mjs
+          # The six detector lanes of the same study. Their suites are the
+          # pure halves: classifiers, readers and scorers over synthetic or
+          # recorded inputs, plus argument parsing of the held-out runners on
+          # synthetic manifests. The only child process any of them spawns is
+          # node itself. The plugins and the compile runs stay lab runs.
+          run_suite gw-knockout           compiler/eval/generalized-wipe/knockout/test/*.test.mjs
+          run_suite gw-final-store        compiler/eval/generalized-wipe/final-store/test/*.test.mjs
+          run_suite gw-noninterference    compiler/eval/generalized-wipe/noninterference/test/*.test.mjs
+          run_suite gw-secret-rank        compiler/eval/generalized-wipe/secret-rank/test/*.test.mjs
+          run_suite gw-buffer-sensor      compiler/eval/generalized-wipe/buffer-sensor/test/*.test.mjs
+          run_suite gw-toggle-matrix      compiler/eval/generalized-wipe/toggle-matrix/test/*.test.mjs
+          run_suite gw-fate-ledger        compiler/eval/generalized-wipe/fate-ledger/test/*.test.mjs
+          run_suite gw-scoreboard         compiler/eval/generalized-wipe/scoreboard/test/*.test.mjs
+          # The comparison lane's reader for alive-tv output (arm 6). Pure: the
+          # inputs are recorded alive-tv output and one IR snippet, and nothing
+          # here runs alive-tv or clang -- the lane itself is a lab run.
+          run_suite comparison            compiler/eval/comparison/test/*.test.mjs
+          # beyond/ reads what compiler/ writes (driver records, observer logs)
+          # and joins build, package and deployment observations into one
+          # document. Its suite is pure over recorded records and logs; the one
+          # child process it spawns is node, standing in for a build.
+          run_suite beyond                beyond/test/*.test.mjs
+
+      # Python suites that need no toolchain. Same rigour as the WipePinGcc
+      # Python step further down: non-empty file, exit 0, and unittest's
+      # "Ran N tests" with N > 0, so an emptied file or one that stopped
+      # calling unittest.main() fails rather than passing as a script that does
+      # nothing. This step exists because ffacc3e added 290 lines of Python to
+      # compiler/eval/metamorphic/test and the `run_suite` list above globs
+      # *.test.mjs -- the same silence as the second-vendor line above, in a
+      # file extension scripts/ci-suite-coverage.test.mjs could not see until
+      # it was taught to.
+      - name: compiler/ Python suites that need no toolchain
+        run: |
+          set -u
+          for t in compiler/eval/metamorphic/test/test_check_meta_survival_axis.py \
+                   compiler/eval/metamorphic/test/test_run_all_projection.py \
+                   compiler/pin-wrapper/test/test_vgpin_parse.py \
+                   compiler/pin-wrapper/test/test_vgpin_cc.py \
+                   compiler/wipe-witness/test/test_witness_check.py \
+                   compiler/claude-code/test/test_hook_static.py \
+                   compiler/llvm-repair/test/test_check_fixture_loop.py; do
+            [ -s "$t" ] || { echo "::error::no test file, or an empty one, at $t"; exit 1; }
+            echo "--- $t"
+            if out=$(python3 "$t" 2>&1); then rc=0; else rc=$?; fi
+            printf '%s\n' "$out"
+            [ "$rc" -eq 0 ] || { echo "::error::$t exited $rc"; exit 1; }
+            ran=$(printf '%s\n' "$out" | sed -n 's/^Ran \([0-9][0-9]*\) tests\{0,1\} in .*/\1/p' | tail -n 1)
+            [ -n "$ran" ] && [ "$ran" -gt 0 ] || { echo "::error::$t ran no test (no \"Ran N tests\" with N > 0)"; exit 1; }
+            echo "$t: $ran test(s) ran"
+          done
+
+  # The native plugins, built and run.
+  #
+  # native-toolchain above runs the Node suites and says in its own comment
+  # that the C++ components are NOT built there. This job is the other half:
+  # it builds the IR observer (compiler/llvm-pass), the LLVM repair plugin
+  # WipePin (compiler/llvm-repair) and the GCC repair plugin WipePinGcc
+  # (compiler/gcc-repair), and runs each plugin's fixture loop, whose checker
+  # grades every cell against a fixed expectation table. Most expectations
+  # were written from what the cell is for before it first ran; the ones taken
+  # from a measurement say so beside them (check-gcc-fixture-loop.py's
+  # `chkconst`, the level at which gcc-13 removes the stock wipe, and
+  # check-fixture-loop.py's XTU_HELPER_DEFINED, whether an xtu executable still
+  # defines the helper), and so does the one that changed after a first run (the
+  # xtu cells' control, which changed with the fixture; both checkers' xtu
+  # comments say why). Until
+  # this job, those loops had only ever run on the machine that wrote them.
+  #
+  # It also builds the property observer (compiler/pass-instrumentation/observer)
+  # and runs that plugin's non-invasiveness measurement, scripts/noninvasive.mjs,
+  # which no workflow ran before; it had only been run by hand. Its 24 checks,
+  # over the three translation units of the erasure fixture: at each of
+  # -O0..-O3, that two plugin-free compiles agree (NI-01), that every object
+  # file and the linked executable are byte-identical with and without the
+  # plugin in a build where it recorded an observation (NI-02, NI-03), and that
+  # at least one unit's identity is backed by one (NI-03b); that
+  # -opt-bisect-limit=40 does change the -O2 object of target.c, so identity is
+  # a result and not an artefact (NI-04, the negative control); that under that
+  # limit the plugin still changes nothing and still observes (NI-05) and its
+  # skipped-pass callback fires, at least one skipped-pass record (NI-06); that
+  # clang-18, opt and libLLVM.so.1 have the same sha256 after the run as before
+  # it (NI-07); and that ldd lists the plugin's libraries and none of them is a
+  # libLLVM of its own (NI-08; an ldd that lists nothing fails it). The step
+  # takes its verdict from the harness's JSON report as well as its exit code,
+  # and the report has to name the .so this job built.
+  #
+  # ★ 2026-09-15: NI-09..NI-11 took the count from 21 to 24, and they are the
+  # first LTO of any form this harness links. The plugin stopped keeping a
+  # process-global tracker on 2026-09-14 and now opens one log per PassBuilder;
+  # under -flto=thin lld builds one of those per backend module, on its own
+  # thread, so the allocation and I/O the byte-identity claim is about has a
+  # shape there that -O0..-O3 above never exercised. At -O2 with the same three
+  # units compiled to bitcode and the plugin loaded at the LINK
+  # (-Wl,--load-pass-plugin), the three checks are: two plugin-free ThinLTO
+  # links agree (NI-09); the executable is byte-identical with and without the
+  # plugin AND the observer recorded EV records in a manifest naming at least
+  # two backends (NI-10, the same AND as NI-02/NI-03 for the same reason, plus
+  # the backend count, because a one-backend ThinLTO check is the full-LTO check
+  # under another name); and -Wl,-mllvm,-opt-bisect-limit=40 does change the
+  # linked executable (NI-11). NI-11 is not decoration and NI-04 does not cover
+  # it: NI-04 perturbs a cc1 process and says nothing about whether anything
+  # here can move the bytes lld emits. This is also why lld-18 (installed below
+  # for the WipePin fixture loop) is now load-bearing for noninvasive.mjs: with
+  # no ld.lld on the machine the harness exits 3 rather than dropping the three
+  # checks, which the count assertion below would catch anyway.
+  #
+  # The other four C++ components under compiler/ are built here too, and
+  # only built: the AST gate (compiler/clang-plugin, IntentGate, which is why
+  # libclang-18-dev is installed), the observer's synthetic ground truth
+  # (pass-instrumentation/observer/rq2), the marker pass and the introduction
+  # observer (pass-instrumentation/marker, /introduction). Nothing below runs
+  # them; what this job shows for them is that they still build against the
+  # pinned LLVM 18, so that no C++ component under compiler/ builds only on the
+  # machine that wrote it.
+  #
+  # PINNED TO ubuntu-24.04, not ubuntu-latest, on purpose. The fixture loops'
+  # expectations are measurements of clang 18.1.3 and gcc 13.3.0 as the 24.04
+  # archive ships them — which level deletes the fixture's wipe, which form a
+  # pinned zero fill takes (pxor + movaps, or rep stos at -Os on gcc), that
+  # gcc-13 predefines _FORTIFY_SOURCE=3 when it optimises. A runner image that
+  # moved to another release would move those, and the job would go red for a
+  # reason that has nothing to do with the plugins; worse, a GCC plugin loads
+  # only into the GCC it was built against.
+  #
+  # lld-18 is for the WipePin fixture loop's link-time cells (lto-full-linkline,
+  # lto-thin-linkline, lto-thin-linkline-O0, lto-full-linkline-nofile): they
+  # link LTO bitcode with -fuse-ld=lld and grade the one stderr line WipePin
+  # prints when an LTO link loads it. The same loop's xtu cells (xtu-nolto,
+  # xtu-full-*, xtu-thin-*) link executables from four units with it: a wipe
+  # helper in another unit, which only the LTO link can inline.
+  #
+  # objdump comes from binutils, which gcc-13 depends on. Both loops' checkers
+  # run it on their xtu executables (compiler/gcc-repair/scripts/objdump_fill.py
+  # reads its output), and the WipePinGcc runner uses it for its lto group.
+  # llvm-bcanalyzer-18 comes from llvm-18, which llvm-18-dev depends on. The
+  # WipePin loop's checker runs it on the xtu cells' -flto objects: the block
+  # each module summary is in says whether a cell was built thin or full, which
+  # the bitcode magic alone does not.
+  #
+  # Every build goes to $RUNNER_TEMP, never into the checkout, so nothing a
+  # build writes can show up as an untracked file or be picked up by a later
+  # step as if it were source. A .so that is missing after its build is a
+  # failure here, not something a later step discovers by skipping.
+  native-plugins:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      # The two fixture-loop checkers read listings through the repository's
+      # assembly oracle, which is Node.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+
+      # binutils is named explicitly since 2026-12-07: compiler/link-wrapper's
+      # live-origins suite links with GNU ld (ld.bfd) as well as lld, and it FAILS
+      # rather than skips when ld.bfd is absent. The runner image ships binutils
+      # already; naming it makes that a checked dependency instead of a lucky one.
+      - name: Install clang-18, llvm-18-dev, libclang-18-dev, lld-18, binutils, gcc-13 and the GCC plugin headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 llvm-18-dev libclang-18-dev lld-18 binutils cmake ninja-build python3 gcc-13 g++-13 gcc-13-plugin-dev
+
+      # Printed, so a red run can be read against the versions the fixture
+      # expectations were measured with (clang 18.1.3, gcc 13.3.0).
+      - name: Toolchain versions
+        run: |
+          set -u
+          clang-18 --version | head -1
+          gcc-13 --version | head -1
+          for p in clang-18 llvm-18-dev libclang-18-dev lld-18 binutils cmake ninja-build python3 gcc-13 g++-13 gcc-13-plugin-dev; do
+            dpkg-query -W -f='${Package} ${Version}\n' "$p"
+          done
+
+      - name: Build the IR observer (llvm-pass)
+        run: |
+          set -u
+          cmake -S compiler/llvm-pass -B "$RUNNER_TEMP/build/llvm-pass" -G Ninja -DLLVM_DIR="$(llvm-config-18 --cmakedir)"
+          ninja -C "$RUNNER_TEMP/build/llvm-pass"
+
+      # Added 2026-12-07 with ir.required-callee and ir.dominating-call. The
+      # runner compiles the property fixtures under the plugin just built and the
+      # checker grades every cell against the expectations written in
+      # check-properties.py (0 all agree, 2 a cell disagreed, 3 a record was
+      # missing). Measured green under WSL with clang 18.1.3 (136 cells); not yet
+      # seen on a runner when this step was added -- read the log, not the tick.
+      - name: Three more must-survive properties (llvm-pass)
+        run: |
+          set -u
+          IRCK_PROP_LAB="$RUNNER_TEMP/lab/llvm-pass-properties" \
+          IRCK_PLUGIN="$RUNNER_TEMP/build/llvm-pass/libIrCheckpoints.so" \
+            bash compiler/llvm-pass/scripts/run-properties.sh
+          python3 compiler/llvm-pass/scripts/check-properties.py --lab "$RUNNER_TEMP/lab/llvm-pass-properties"
+
+      # Added 2026-12-11 with the observer's reading of lld's ThinLTO backend at
+      # -O0, the one envelope pipeline with no extension point: both checkpoints
+      # come from pass-instrumentation callbacks there. The suite links the
+      # envelope's three -O0 thin-backend cells through observe-config.sh with
+      # the plugin built above and asserts the record names target.o, its effect
+      # count matches the thin-prelink -O0 compile of the same source, and the
+      # executable is byte-identical without the plugin. HERE and not in
+      # native-toolchain's run_suite list because it spawns a linker and needs
+      # this job's plugin; with either missing it FAILS (VG_IRCK_LINK_ALLOW_SKIP
+      # is the only way to skip, and nothing here sets it). Measured under WSL
+      # with clang-18 18.1.3 and LLD 18.1.3: 13 cases, 13 pass, 0 skipped; not
+      # yet seen on a runner when this step was added.
+      - name: compiler/llvm-pass/test-link (the ThinLTO backend at -O0, needs ld.lld-18)
+        env:
+          IRCK_PLUGIN: ${{ runner.temp }}/build/llvm-pass/libIrCheckpoints.so
+        run: |
+          set -eu
+          run_suite() {
+            name=$1; shift
+            n=$#
+            for f in "$@"; do [ -e "$f" ] || { echo "::error::${name}: pattern matched no file (${f})"; exit 1; }; done
+            [ "$n" -gt 0 ] || { echo "::error::${name}: no test files"; exit 1; }
+            echo "--- ${name}: ${n} file(s)"
+            node --test "$@"
+          }
+          [ -s "$IRCK_PLUGIN" ] || { echo "::error::libIrCheckpoints.so is missing or empty, so there is nothing to link with"; exit 1; }
+          run_suite llvm-pass-link compiler/llvm-pass/test-link/*.test.mjs
+
+      - name: Build the property observer (pass-instrumentation/observer)
+        run: |
+          set -u
+          cmake -S compiler/pass-instrumentation/observer -B "$RUNNER_TEMP/build/pass-observer" -G Ninja -DLLVM_DIR="$(llvm-config-18 --cmakedir)"
+          ninja -C "$RUNNER_TEMP/build/pass-observer"
+
+      - name: Build WipePin (llvm-repair)
+        run: |
+          set -u
+          cmake -S compiler/llvm-repair -B "$RUNNER_TEMP/build/llvm-repair" -G Ninja -DLLVM_DIR="$(llvm-config-18 --cmakedir)"
+          ninja -C "$RUNNER_TEMP/build/llvm-repair"
+
+      # CXX picks g++-13 the way the component's README does with its cmake
+      # flag: a GCC plugin has to be built by the GCC it will load into, and
+      # the CMakeLists refuses any other C++ front end.
+      - name: Build WipePinGcc (gcc-repair)
+        env:
+          CXX: g++-13
+        run: |
+          set -u
+          cmake -S compiler/gcc-repair -B "$RUNNER_TEMP/build/gcc-repair" -G Ninja
+          ninja -C "$RUNNER_TEMP/build/gcc-repair"
+
+      # WipeWitness only reads the IR (compiler/wipe-witness/README.md). It is
+      # its own CMake project, so building it cannot change libWipePin.so.
+      - name: Build WipeWitness (wipe-witness)
+        run: |
+          set -u
+          cmake -S compiler/wipe-witness -B "$RUNNER_TEMP/build/wipe-witness" -G Ninja -DLLVM_DIR="$(llvm-config-18 --cmakedir)"
+          ninja -C "$RUNNER_TEMP/build/wipe-witness"
+
+      # Its GCC twin is built by the GCC it loads into, like WipePinGcc.
+      - name: Build WipeWitnessGcc (wipe-witness/gcc)
+        env:
+          CXX: g++-13
+        run: |
+          set -u
+          cmake -S compiler/wipe-witness/gcc -B "$RUNNER_TEMP/build/wipe-witness-gcc" -G Ninja
+          ninja -C "$RUNNER_TEMP/build/wipe-witness-gcc"
+
+      # Built only (see the job comment). clang-plugin needs Clang's CMake
+      # package as well as LLVM's, from libclang-18-dev.
+      - name: Build the other C++ components (build only)
+        run: |
+          set -u
+          llvm_dir="$(llvm-config-18 --cmakedir)"
+          cmake -S compiler/clang-plugin -B "$RUNNER_TEMP/build/clang-plugin" -G Ninja -DLLVM_DIR="$llvm_dir" -DClang_DIR=/usr/lib/llvm-18/lib/cmake/clang
+          ninja -C "$RUNNER_TEMP/build/clang-plugin"
+          for d in observer/rq2 marker introduction; do
+            b="$RUNNER_TEMP/build/pi-$(printf '%s' "$d" | tr '/' '-')"
+            cmake -S "compiler/pass-instrumentation/$d" -B "$b" -G Ninja -DLLVM_DIR="$llvm_dir"
+            ninja -C "$b"
+          done
+
+      - name: Assert every plugin and the digest calibrator exist
+        run: |
+          set -u
+          missing=0
+          for f in "$RUNNER_TEMP/build/llvm-pass/libIrCheckpoints.so" \
+                   "$RUNNER_TEMP/build/pass-observer/libPropertyObserver.so" \
+                   "$RUNNER_TEMP/build/llvm-repair/libWipePin.so" \
+                   "$RUNNER_TEMP/build/gcc-repair/libWipePinGcc.so" \
+                   "$RUNNER_TEMP/build/gcc-repair/canon-vectors" \
+                   "$RUNNER_TEMP/build/wipe-witness/libWipeWitness.so" \
+                   "$RUNNER_TEMP/build/wipe-witness-gcc/libWipeWitnessGcc.so" \
+                   "$RUNNER_TEMP/build/clang-plugin/libIntentGate.so" \
+                   "$RUNNER_TEMP/build/pi-observer-rq2/libSyntheticGroundTruth.so" \
+                   "$RUNNER_TEMP/build/pi-marker/libMarkerPass.so" \
+                   "$RUNNER_TEMP/build/pi-introduction/libIntroductionObserver.so"; do
+            if [ -s "$f" ]; then
+              echo "$(sha256sum "$f" | cut -d' ' -f1)  $(basename "$f")"
+            else
+              echo "::error::$(basename "$f") was not built"
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ]
+
+      # The runner decides nothing and the checker builds nothing: the checker's
+      # exit code is the verdict (0 every expectation held, 2 one did not, 3 a
+      # record was missing). The runner's own exit is checked too, because a
+      # cell that produced no record is reported there first.
+      - name: WipePin fixture loop (run, then check)
+        run: |
+          set -u
+          lab="$RUNNER_TEMP/lab/llvm-repair"
+          bash compiler/llvm-repair/scripts/run-fixture-loop.sh --lab "$lab" \
+               --observer "$RUNNER_TEMP/build/llvm-pass/libIrCheckpoints.so" \
+               --wipepin "$RUNNER_TEMP/build/llvm-repair/libWipePin.so"
+          python3 compiler/llvm-repair/scripts/check-fixture-loop.py --lab "$lab"
+
+      - name: WipePinGcc fixture loop (run, then check)
+        run: |
+          set -u
+          lab="$RUNNER_TEMP/lab/gcc-repair"
+          bash compiler/gcc-repair/scripts/run-gcc-fixture-loop.sh --lab "$lab" \
+               --plugin "$RUNNER_TEMP/build/gcc-repair/libWipePinGcc.so"
+          python3 compiler/gcc-repair/scripts/check-gcc-fixture-loop.py --lab "$lab"
+
+      # Exit 0 only when every cell's witness_check.py exit code is the one
+      # written in the script before the cell first ran, every compile exits 0,
+      # and loading the witness leaves the -S byte-identical.
+      - name: WipeWitness check (clang-18 and gcc-13 cells)
+        run: |
+          set -u
+          bash compiler/wipe-witness/scripts/run-witness-check.sh --lab "$RUNNER_TEMP/lab/wipe-witness" \
+               --wipepin "$RUNNER_TEMP/build/llvm-repair/libWipePin.so" \
+               --witness "$RUNNER_TEMP/build/wipe-witness/libWipeWitness.so" \
+               --wipepin-gcc "$RUNNER_TEMP/build/gcc-repair/libWipePinGcc.so" \
+               --witness-gcc "$RUNNER_TEMP/build/wipe-witness-gcc/libWipeWitnessGcc.so"
+
+      # WipePinGcc cannot link libLLVM, so it has a second writer of the
+      # canonical record text; the shared vectors are what keep the two
+      # writers, and the Node reader, agreeing.
+      - name: WipePinGcc digest calibration (canon-vectors)
+        run: |
+          "$RUNNER_TEMP/build/gcc-repair/canon-vectors" compiler/evidence/testdata/digest-vectors.json
+
+      # Run as files: the directory name is not a Python package name, so
+      # `python3 -m unittest` cannot address them. A 0-byte file would run as
+      # a script that does nothing and exit 0, and a file that no longer calls
+      # unittest.main() would too, so each file must be non-empty AND its run
+      # must print unittest's "Ran N tests" with N > 0 and exit 0. An emptied
+      # file, or one that runs no test, fails here.
+      - name: WipePinGcc Python tests
+        run: |
+          set -u
+          for t in compiler/gcc-repair/test/test_wpin_gcc_record.py compiler/gcc-repair/test/test_check_gcc_fixture_loop.py; do
+            [ -s "$t" ] || { echo "::error::no test file, or an empty one, at $t"; exit 1; }
+            echo "--- $t"
+            if out=$(python3 "$t" 2>&1); then rc=0; else rc=$?; fi
+            printf '%s\n' "$out"
+            [ "$rc" -eq 0 ] || { echo "::error::$t exited $rc"; exit 1; }
+            ran=$(printf '%s\n' "$out" | sed -n 's/^Ran \([0-9][0-9]*\) tests\{0,1\} in .*/\1/p' | tail -n 1)
+            [ -n "$ran" ] && [ "$ran" -gt 0 ] || { echo "::error::$t ran no test (no \"Ran N tests\" with N > 0)"; exit 1; }
+            echo "$t: $ran test(s) ran"
+          done
+
+      # The Claude Code hook and the skill's check script, run against clang-18
+      # and gcc-13 (compiler/claude-code/README.md). Same rigour as the step
+      # above, plus one more: the suite skips itself on a platform that is not
+      # POSIX, and a run in which a test was skipped is a run in which the hook
+      # did not compile, so "skipped=" in the output fails the step.
+      - name: Claude Code hook and skill Python tests (need clang-18 and gcc-13)
+        run: |
+          set -u
+          for t in compiler/claude-code/test/test_hook_clang_gcc.py; do
+            [ -s "$t" ] || { echo "::error::no test file, or an empty one, at $t"; exit 1; }
+            echo "--- $t"
+            if out=$(python3 "$t" 2>&1); then rc=0; else rc=$?; fi
+            printf '%s\n' "$out"
+            [ "$rc" -eq 0 ] || { echo "::error::$t exited $rc"; exit 1; }
+            ran=$(printf '%s\n' "$out" | sed -n 's/^Ran \([0-9][0-9]*\) tests\{0,1\} in .*/\1/p' | tail -n 1)
+            [ -n "$ran" ] && [ "$ran" -gt 0 ] || { echo "::error::$t ran no test (no \"Ran N tests\" with N > 0)"; exit 1; }
+            if printf '%s\n' "$out" | grep -q 'skipped='; then echo "::error::$t skipped a test"; exit 1; fi
+            echo "$t: $ran test(s) ran"
+          done
+
+      # The harness exits 0 only when every check passed, and that is half of
+      # the verdict. The other half is its report, read back: exactly the 24
+      # checks named in the header above, every one passing, and a pluginSha256
+      # equal to the sha256 of the .so the build step wrote, taken before the
+      # harness runs. That is what fails a harness that exits 0 and writes no
+      # report, a report measured on some other plugin, and a check that quietly
+      # stopped running. The report left over from an earlier run is deleted
+      # first, so it cannot stand in for this one. The fixtures are generated
+      # into the lab, never into the checkout. This log is public, so the runner
+      # paths in what the harness prints are replaced by placeholders.
+      # Two suites that reach no other runner and cannot run in the job above.
+      #
+      # Found 2026-09-12 by scripts/ci-suite-coverage.test.mjs, which asserts
+      # that every directory under compiler/ holding a *.test.mjs is named
+      # somewhere in this file. It found these two immediately, and they had been
+      # unwired for as long as they have existed -- the same silence that let
+      # compiler/eval/oracle-agreement ship with 109 tests and no runner.
+      #
+      # They are HERE and not in native-toolchain's run_suite list because they
+      # spawn `ld.lld-18` as well as `clang-18`, and they do NOT skip when a tool
+      # is absent -- they fail (measured: 17 failures between them on a machine
+      # with no compiler, 0 skips).
+      # native-toolchain installs clang-18 and clang-17 and no linker; this job
+      # installs lld-18.
+      #
+      # ★ 2026-09-13: SEEN GREEN ON A RUNNER, for the first time, in PR #101's
+      # native-plugins job (run 34742107940, step `success`, 1m37s for the job).
+      # This comment said NOT YET for as long as the step existed, because the
+      # branch carrying it had never reached a pull_request event -- ci.yml fires on
+      # `pull_request` and on `push: [main]` and on nothing else, so a step added on
+      # a feature branch stays unobserved until somebody opens a PR. That is the
+      # same shape as the hole this PR was opened to close, one layer out.
+      #
+      # The earlier caution, kept because it is still the reason to read the log
+      # rather than the tick: these suites pass on the development machine under WSL
+      # with clang-18 18.1.3 and LLD 18.1.3, which is a different toolchain from
+      # this job's.
+      - name: compiler/fingerprint and compiler/link-wrapper (need clang-18, ld.lld-18 and ld.bfd)
+        run: |
+          set -eu
+          for suite in compiler/fingerprint compiler/link-wrapper; do
+            files=$(ls "$suite"/test/*.test.mjs 2>/dev/null || true)
+            [ -n "$files" ] || { echo "::error::${suite}: no test files"; exit 1; }
+            echo "--- ${suite}"
+            node --test $files
+          done
+
+      # The observer's OTHER suite, and the reason there are two.
+      #
+      # compiler/pass-instrumentation/observer/test-link is a ThinLTO link of
+      # two modules, and it is the only place the per-module change of
+      # 2026-09-14 can be observed at all: a compile creates one tracker and so
+      # does a full-LTO link, so `run_suite observer` in the job above -- 22
+      # pure-JS cases over lib/subject-resolution.mjs, no .so, no linker --
+      # could not have caught a regression of it. It is HERE and not in that
+      # run_suite list for the same reason compiler/fingerprint is: it spawns a
+      # linker, and native-toolchain installs none. Dropping these files into
+      # ../test/ without moving this step would run them where there is no lld.
+      #
+      # OBS_PLUGIN names the .so this job built; the suite does not build one,
+      # and with the variable unset it would measure whatever is at the
+      # by-hand default path, which on a runner is nothing -- a FAILURE, not a
+      # skip, unless VG_OBS_LINK_ALLOW_SKIP=1 is set, which nothing here sets.
+      #
+      # NOT YET SEEN ON A RUNNER at the time this step was written: ci.yml fires
+      # on `pull_request` and on `push: [main]` and on nothing else, so a step
+      # added on a feature branch is unobserved until a PR opens. Measured under
+      # WSL with clang-18 18.1.3 and LLD 18.1.3: 5 cases, 5 pass, 0 skipped, and
+      # with the linker hidden 5 fail / 0 skipped by default.
+      - name: compiler/pass-instrumentation/observer/test-link (ThinLTO, needs ld.lld-18)
+        env:
+          OBS_PLUGIN: ${{ runner.temp }}/build/pass-observer/libPropertyObserver.so
+        run: |
+          set -eu
+          files=$(ls compiler/pass-instrumentation/observer/test-link/*.test.mjs 2>/dev/null || true)
+          [ -n "$files" ] || { echo "::error::observer/test-link: no test files"; exit 1; }
+          [ -s "$OBS_PLUGIN" ] || { echo "::error::libPropertyObserver.so is missing or empty, so there is nothing to link against"; exit 1; }
+          node --test $files
+
+      # The observer's THIRD suite (2026-12-07): OBS_EFFECT_POINTERS,
+      # OBS_EFFECT_ASM and the per-translation-unit OBS_OUT template, each read
+      # from a real `clang-18 -O2 -c` with the plugin loaded. Here for the same
+      # reason as test-link: native-toolchain never builds the plugin, and
+      # without OBS_PLUGIN every case FAILS (VG_OBS_COMPILE_ALLOW_SKIP=1 would
+      # skip them, and nothing here sets it). Measured under WSL with clang-18
+      # 18.1.3: 21 cases, 21 pass.
+      - name: compiler/pass-instrumentation/observer/test-object (loads the plugin into clang-18 -c)
+        env:
+          OBS_PLUGIN: ${{ runner.temp }}/build/pass-observer/libPropertyObserver.so
+        run: |
+          set -eu
+          files=$(ls compiler/pass-instrumentation/observer/test-object/*.test.mjs 2>/dev/null || true)
+          [ -n "$files" ] || { echo "::error::observer/test-object: no test files"; exit 1; }
+          [ -s "$OBS_PLUGIN" ] || { echo "::error::libPropertyObserver.so is missing or empty"; exit 1; }
+          node --test $files
+
+      - name: Property observer non-invasiveness (noninvasive.mjs, 24 checks)
+        run: |
+          set -u
+          lab="$RUNNER_TEMP/lab/pass-observer"
+          so="$RUNNER_TEMP/build/pass-observer/libPropertyObserver.so"
+          report="$lab/rq2/results/noninvasive.json"
+          sanitise() { sed -e "s#$lab#<lab dir>#g" -e "s#$RUNNER_TEMP#<runner temp>#g" -e "s#$PWD#<checkout>#g"; }
+          [ -s "$so" ] || { echo "::error::libPropertyObserver.so is missing or empty, so there is nothing to measure"; exit 1; }
+          want=$(sha256sum "$so" | cut -d' ' -f1)
+          rm -f "$report"
+          OBS_LAB="$lab" bash compiler/pass-instrumentation/observer/tools/make-fixtures.sh >/dev/null || { echo "::error::make-fixtures.sh failed"; exit 1; }
+          if out=$(OBS_LAB="$lab" OBS_PLUGIN="$so" node compiler/pass-instrumentation/observer/scripts/noninvasive.mjs 2>&1); then rc=0; else rc=$?; fi
+          printf '%s\n' "$out" | sanitise
+          [ "$rc" -eq 0 ] || { echo "::error::noninvasive.mjs exited $rc (2: a check failed, 3: the harness could not run)"; exit 1; }
+          [ -s "$report" ] || { echo "::error::noninvasive.mjs exited 0 but left no report"; exit 1; }
+          NI_REPORT="$report" NI_WANT_SHA256="$want" node -e '
+            const fs = require("node:fs");
+            let r;
+            try { r = JSON.parse(fs.readFileSync(process.env.NI_REPORT, "utf8")); }
+            catch (e) { console.log(`::error::the report could not be read (${e.code || e.name})`); process.exit(1); }
+            if (r === null || typeof r !== "object") { console.log("::error::the report is not a JSON object"); process.exit(1); }
+            const want = process.env.NI_WANT_SHA256;
+            const ids = ["-O0", "-O1", "-O2", "-O3"]
+              .flatMap((o) => ["NI-01", "NI-02", "NI-03", "NI-03b"].map((n) => n + o))
+              .concat(["NI-04", "NI-05", "NI-06", "NI-07", "NI-08", "NI-09", "NI-10", "NI-11"]);
+            const checks = Array.isArray(r.checks) ? r.checks : [];
+            const passing = checks.filter((c) => c && c.pass === true).length;
+            const bad = [];
+            if (r.schemaVersion !== "noninvasive-v1") bad.push(`schemaVersion is ${r.schemaVersion}, not noninvasive-v1`);
+            if (checks.length !== 24) bad.push(`it holds ${checks.length} checks, not 24`);
+            if (checks.map((c) => c && c.id).sort().join(" ") !== ids.sort().join(" ")) bad.push("its check ids are not NI-01..NI-03b at -O0..-O3 plus NI-04..NI-11");
+            if (r.passed !== 24 || passing !== 24) bad.push(`passed is ${r.passed} (${passing} checks with pass: true), not 24`);
+            if (r.failed !== 0) bad.push(`failed is ${r.failed}, not 0`);
+            if (r.pluginSha256 !== want) bad.push(`pluginSha256 is ${r.pluginSha256}, not ${want}, the sha256 of the .so this job built`);
+            for (const b of bad) console.log(`::error::noninvasive.json: ${b}`);
+            if (bad.length > 0) process.exit(1);
+            console.log(`noninvasive.json: ${checks.length} checks, ${r.passed} passed, ${r.failed} failed; pluginSha256 ${r.pluginSha256} is the libPropertyObserver.so this job built`);
+          '
+
+  # A second machine. Every erasure verdict this tree quotes for clang-18 and
+  # gcc-13 was measured on one host (compiler/eval/ai-generated/data/
+  # r2-build-rows.json), and so was the docker rungs' agreement with the apt
+  # ones (compiler/eval/version-ladder/README.md, "What the docker rungs
+  # found"). This job runs the version ladder's own anchor on a GitHub-hosted
+  # runner -- another machine, kernel and CPU -- and fails unless every compared
+  # cell reproduces the tracked verdict. The ladder's exit code is the check: 0
+  # only when at least one cell was compared and every compared cell agreed
+  # (README, "The anchor"). The record is then read back as well, because a 0
+  # with nothing compared is exactly the hole that README describes.
+  # On the recording host, 2026-12-11, the same command: 1330/1330, 19 s.
+  #
+  # The docker half pulls gcc:13 by the digest the tracked record names for
+  # docker-gcc-13 -- read from the record here, never typed -- and runs it
+  # beside the apt gcc-13 at -O2. The ladder itself still never fetches (it
+  # runs every container --pull=never --network=none); the pull is this step's,
+  # as the README's procedure gives it to a person. On the recording host the
+  # digest the record names is the one that was pinned (Docker Desktop's image
+  # store reports the pinned manifest digest as the image id); a digest that
+  # no longer resolves on the registry fails the pull, and the step says so.
+  cross-machine-anchor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+
+      - name: Install clang-18 and gcc-13
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 gcc-13
+
+      # Printed so the run can be read against the digests the record names
+      # for the recording host's binaries (version-ladder.json manifest.versions).
+      - name: Toolchain versions and digests on this runner
+        run: |
+          set -u
+          clang-18 --version | head -1
+          gcc-13 --version | head -1
+          sha256sum "$(readlink -f "$(command -v clang-18)")" "$(readlink -f "$(command -v gcc-13)")"
+
+      - name: The anchor on this runner (clang-18, gcc-13, the removable corpus, every level)
+        run: |
+          set -u
+          out="$RUNNER_TEMP/vl-apt"
+          set +e
+          node compiler/eval/version-ladder/run-version-ladder.mjs --out "$out" \
+            --ccs clang-18,gcc-13 --ids removable --no-subjects --conc 4
+          rc=$?
+          set -e
+          [ "$rc" -eq 0 ] || { echo "::error::the version ladder exited $rc on this runner (2: a compared cell disagreed with the tracked verdict, or nothing was compared; README, Running it)"; exit 1; }
+          VL="$out/version-ladder.json" node -e '
+            const a = JSON.parse(require("node:fs").readFileSync(process.env.VL, "utf8")).manifest.anchor;
+            if (!(a.checked > 0) || a.agreed !== a.checked || a.problem !== null || a.disagreements.length !== 0) {
+              console.log(`::error::anchor ${a.agreed}/${a.checked}, problem ${a.problem}, ${a.disagreements.length} disagreement(s)`);
+              process.exit(1);
+            }
+            console.log(`anchor on this runner: ${a.agreed}/${a.checked} cells reproduce the tracked verdict`);
+          '
+
+      - name: The docker rung on this runner (docker-gcc-13 beside gcc-13, -O2)
+        run: |
+          set -u
+          digest=$(node -e '
+            const d = JSON.parse(require("node:fs").readFileSync("compiler/eval/version-ladder/data/version-ladder.json", "utf8"));
+            const v = d.manifest.docker.probes["docker image inspect"]["docker-gcc-13"].detail;
+            if (!/^sha256:[0-9a-f]{64}$/.test(v)) { console.error(`the record names no digest for docker-gcc-13: ${v}`); process.exit(1); }
+            process.stdout.write(v);
+          ')
+          docker pull "gcc@$digest" || { echo "::error::gcc@$digest, the digest the record names, did not pull"; exit 1; }
+          printf '{"docker-gcc-13":"%s"}\n' "$digest" > "$RUNNER_TEMP/docker-pins.json"
+          out="$RUNNER_TEMP/vl-docker"
+          set +e
+          node compiler/eval/version-ladder/run-version-ladder.mjs --out "$out" \
+            --ccs gcc-13,docker-gcc-13 --opts -O2 --ids removable --no-subjects \
+            --docker-pins "$RUNNER_TEMP/docker-pins.json" --conc 4
+          rc=$?
+          set -e
+          [ "$rc" -eq 0 ] || { echo "::error::the version ladder exited $rc with the docker rung (3: docker cells read against nothing; 6: identity guard; 7: rung not obtained)"; exit 1; }
+          VL="$out/version-ladder.json" node -e '
+            const m = JSON.parse(require("node:fs").readFileSync(process.env.VL, "utf8")).manifest;
+            const x = m.docker.crossDistribution;
+            const a = m.anchor;
+            const bad = [];
+            if (!(x.compared > 0)) bad.push(`crossDistribution compared ${x.compared} cells`);
+            if (x.differences.length !== 0) bad.push(`${x.differences.length} docker cell(s) disagree with the apt rung: ${JSON.stringify(x.differences.slice(0, 5))}`);
+            if (x.problem !== null) bad.push(`crossDistribution problem: ${x.problem}`);
+            if (!(a.checked > 0) || a.agreed !== a.checked) bad.push(`anchor ${a.agreed}/${a.checked}`);
+            for (const b of bad) console.log(`::error::${b}`);
+            if (bad.length > 0) process.exit(1);
+            console.log(`docker-gcc-13 on this runner: ${x.agreed}/${x.compared} cells agree with the apt gcc-13; anchor ${a.agreed}/${a.checked}`);
+          '

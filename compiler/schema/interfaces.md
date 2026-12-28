@@ -38,7 +38,16 @@ the same string here is fine.
 C++ target names in use, so that two components do not claim one:
 `PropertyObserver` (pass instrumentation), `MarkerPass` (the deliberately
 invasive experiment plugin), `IntentGate` (Clang AST plugin), `IrCheckpoints`
-(pre/post optimisation observer).
+(pre/post optimisation observer), `WipePin` (the deliberately invasive repair
+plugin under `compiler/llvm-repair/`; it changes the object file on purpose, so
+the non-invasiveness claims made for the observers are measured without it),
+`WipePinGcc` (its GCC twin under `compiler/gcc-repair/`, a GCC plugin that is
+deliberately invasive in the same way and writes the same record).
+Both write `wipe-pin-v3` since 2026-11-09, described in `wipe-pin.md` §14 as
+its differences from `wipe-pin-v2`, the record they wrote before, which
+`wipe-pin.md` §1–§13 describe field by field. v3's top-level `host` block is
+the compiler version handshake, digested, and is not the `context.host` of
+section 5.
 
 ## 1. Where things live
 
@@ -272,6 +281,10 @@ Every record additionally carries, outside `context`:
 "toolchain": { "digest": "<sha256 of the pinned set>", "clang": "18.1.3", "packages": [ … ] }
 ```
 
+The compiler key names the vendor: `clang` for a component that runs inside
+clang/LLVM, `gcc` for one that runs inside GCC (`"gcc": "13.3.0"`). A record
+carries exactly one of the two.
+
 Absolute paths must not appear anywhere in a record. Write paths relative to
 the fixture root. A component that cannot avoid one reports the problem instead
 of emitting it.
@@ -284,8 +297,13 @@ in this directory. Components read it; none of them write it.
 
 ## 7. Exit codes
 
-Shared by every executable here, so that a caller can branch without knowing
-which component ran.
+One numbering, so that a caller can branch without knowing which component ran.
+0–4 are shared by every executable here; 5 and 6 are emitted by the measuring
+harnesses under `compiler/eval/` and by nothing else, which the paragraphs after
+the table state and `exit-codes.test.mjs` checks. The lead-in said "shared by every
+executable here" until 2026-09-13, when the table still stopped at 4 — so it was a
+true sentence about a table that was missing two rows, and keeping it would have
+made it a false one about a complete table.
 
 | Code | Meaning |
 |---|---|
@@ -293,10 +311,45 @@ which component ran.
 | 1 | The underlying tool failed (compile error, link error). Its diagnostics pass through unchanged. |
 | 2 | Findings at or above the policy's failure threshold. |
 | 3 | A check could not be completed. **Never conflated with 0** — this is the code that keeps "we did not look" from being reported as "it is clean". |
-| 4 | Toolchain or policy integrity failure: a digest does not match the pin, or the policy is malformed. Nothing else runs. |
+| 4 | Toolchain or policy integrity failure: a digest does not match the pin, or the policy is malformed. Nothing else runs. Extended by the measuring harnesses to the invocation itself — an argument they cannot act on, an output path inside the repository, an id the corpus does not hold. |
+| 5 | The harness could not be set up, or refused to write what it produced. Before any cell: a plugin, a shared module, a tracked rows file or a plan it depends on could not be used, or a preflight of its own instrument failed. After every cell: text about to be tracked carried something a tracked file may not carry — an absolute path, a non-integer, a string naming a machine — and **nothing was written**. Not 3, which is a check that ran and could not be completed; not 4, which is about the pinned toolchain, the policy or the invocation. An uncaught failure of the harness itself lands here too, so that a crash is never reported as 0. |
+| 6 | The thing measured is not the thing it was named as: a compiler whose banner or `-dumpversion` major disagrees with the `N` in `clang-N` / `gcc-N`, an unversioned spelling, or a version the declared ladder does not carry. Kept apart from 4 because every verdict of such a run would be filed under the wrong rung, which is a different failure from an argument the caller got wrong. |
 
 Fail closed. An unreadable policy, an unresolvable plugin digest, or a missing
 observation is 3 or 4 — never 0 with a warning.
+
+5 and 6 are emitted by the measuring harnesses under `compiler/eval/`. The driver,
+the verifier, the envelope and the link wrapper keep to 0–4, and
+`observation.schema.json` holds a verdict's `exitCode` at 0–4 deliberately: a
+record's verdict is about the build it describes, never about the harness that
+recorded it. The one 5 outside `compiler/eval/` is
+`compiler/driver/test/observer-fixture.mjs`, which is a stand-in for an *external*
+observer tool whose job is to fail in ways the driver has to survive; its codes are
+a third party's, which is also why it spends 7 — a number this section does not
+define.
+
+`compiler/schema/exit-codes.test.mjs` reads this table and every literal exit in
+the tree and fails if either carries a code the other does not. Added 2026-09-13,
+after 5 had reached **103 sites in 15 files** and 6 one site, with neither in this
+table. That count is by that file's own method, at that commit, and it is stated
+there rather than here as well: this section carried a different number for one
+commit, which is what a count with no method attached does.
+
+Three departures from the table are known and deliberately not corrected here, so
+that a reader does not mistake the table for a claim of uniformity:
+
+- a compiler absent from `PATH` is 3 in `compiler/eval/spike` and 5 in
+  `compiler/eval/repair-loop`;
+- `compiler/eval/negative-controls` maps a tool failure to 5 where the table spends 1;
+- `compiler/eval/residue-tracer/observer/residue-observer.c` — a real executable
+  under `compiler/`, built and run per cell — spends **2** on a usage error where
+  the table spends 4, and **4** on every check it could not complete (an unreadable
+  subject, a subject that is not an ELF64 image) where the table spends 3.
+
+Each is a lane's settled convention; unifying them is a change to those lanes, not
+to this section. The third went unnamed until the fence's file filter was widened to
+`.c`, which is the general lesson: a departure nothing reads is indistinguishable
+from a departure nobody made.
 
 One consequence worth stating because the repository's own scanner will catch
 it otherwise: **do not put a security decision inside `assert`**. It disappears

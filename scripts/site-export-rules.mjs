@@ -57,10 +57,40 @@
 // Exit 0 when rules.json was written, 1 with the failing invariant named.
 import { readFileSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { ReleaseTagError, RULE_SOURCES, releasedRuleIds } from './site-release-tag.mjs';
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const OUT_FILE = join(REPO_ROOT, 'site', 'src', 'data', 'rules.json');
+
+/**
+ * Where the generated data goes, and why `--out FILE` exists.
+ *
+ * It is a test seam rather than a convenience, and it was added for a defect
+ * that had already happened: this file writes `releaseTag` into the payload and
+ * `site-copy-lint.mjs`'s R4 reads it back to catch stale data, and NOTHING
+ * tested the producing half. Deleting the field here left the entire suite
+ * green while the cross-check quietly became a note on a passing run - the
+ * exact shape of silent degradation both scripts exist to refuse, sitting
+ * inside the pair that refuses it.
+ *
+ * The only honest way to test what a generator writes is to let it write. The
+ * default path is a real (git-ignored) input to the real site that other work
+ * in this tree is entitled to rely on, so the test redirects the write instead
+ * of moving the site's copy aside and hoping to put it back.
+ */
+const OUT_FILE = (() => {
+  const i = process.argv.indexOf('--out');
+  const value = i >= 0 ? process.argv[i + 1] : undefined;
+  return value && !value.startsWith('--')
+    ? resolve(value)
+    : join(REPO_ROOT, 'site', 'src', 'data', 'rules.json');
+})();
+
+/** Repo-relative POSIX path for the summary line, absolute when outside. */
+function outLabel() {
+  const relPath = relative(REPO_ROOT, OUT_FILE).split(sep).join('/');
+  return relPath.startsWith('..') ? OUT_FILE.split(sep).join('/') : relPath;
+}
 const TAXONOMY_FILE = join(REPO_ROOT, 'site', 'src', 'shared', 'taxonomy.ts');
 
 function die(message) {
@@ -86,6 +116,60 @@ async function importBuilt(relPath, buildCommand) {
     return await import(pathToFileURL(abs).href);
   } catch (error) {
     die(`${relPath} could not be imported: ${error.message}`);
+  }
+}
+
+/**
+ * The rule IDs a visitor can actually run, read at the newest release tag.
+ *
+ * WHY THIS IS NOT `allRules` AS OF MAIN
+ *
+ * Everything else here is derived from the built packages in the working tree,
+ * which is right for every field of a rule: its name, its severity, whether a
+ * fixer exists. It is wrong for the question of WHICH RULES EXIST. `/rules` is
+ * read by somebody deciding whether to run this thing, and a rule merged to
+ * main this morning is not in the extension they would install this afternoon.
+ * Listing it promises a detector that no channel carries.
+ *
+ * `site-deploy.yml` was already built around this. Its paths filter leaves
+ * `packages/rules/**` out on purpose, so that merging a detector does not by
+ * itself push it onto the site, and its checkout sets `fetch-depth: 0` with a
+ * comment saying this generator reads the rules package as of the newest
+ * release tag. That comment described an intention; the code read the working
+ * tree. The gap was not theoretical - three VG-AUTH rules and one VG-SEC rule
+ * merged after v0.3.6 reached the public site through a push that touched
+ * `site/` only, because that push rebuilt everything from main.
+ *
+ * ★ THE RESOLUTION ITSELF NOW LIVES IN `scripts/site-release-tag.mjs`, and this
+ * is the half of the fix that was missing. `site-copy-lint.mjs`'s R4 asks
+ * whether every rule ID printed on the site is real, and it asked that of the
+ * CHECKOUT — so the four IDs this generator withholds would have passed the
+ * linter written to catch exactly that class of claim. Two answers to one
+ * question is how they disagreed; there is now one, imported by both. This
+ * wrapper exists only to turn that module's typed failures into this file's
+ * exit-1-with-the-invariant-named convention, with the guidance each code
+ * deserves from a GENERATOR rather than from a linter.
+ */
+const RELEASE_GATE_GUIDANCE = {
+  GIT_TAG_LIST:
+    '  This generator reads the rule set as of the newest release. In CI, make sure the\n' +
+    '  checkout is not shallow (actions/checkout with fetch-depth: 0).',
+  NO_RELEASE_TAG:
+    '  Without one there is no answer to "which rules have shipped", and this generator\n' +
+    '  will not fall back to main: that fallback is the bug it exists to prevent.',
+  RULE_SOURCE_READ: `  Looked in: ${RULE_SOURCES.join(', ')}`,
+  // EMPTY_PARSE names the shape it looked for in the message itself; a second
+  // paragraph here would repeat it.
+  EMPTY_PARSE: '',
+};
+
+function releaseGate() {
+  try {
+    return releasedRuleIds();
+  } catch (error) {
+    if (!(error instanceof ReleaseTagError)) throw error;
+    const guidance = RELEASE_GATE_GUIDANCE[error.code] ?? '';
+    die(guidance ? `${error.message}\n${guidance}` : error.message);
   }
 }
 
@@ -156,7 +240,7 @@ function readBuckets() {
   return buckets;
 }
 
-const { allRules } = await importBuilt(
+const { allRules: builtRules } = await importBuilt(
   'packages/rules/dist/index.js',
   'npm run build -w @vibeguard/findings-schema && npm run build -w @vibeguard/rules',
 );
@@ -165,11 +249,26 @@ const { fixers } = await importBuilt(
   'npm run build -w @vibeguard/remediation-engine',
 );
 
-if (!Array.isArray(allRules) || allRules.length === 0) {
+if (!Array.isArray(builtRules) || builtRules.length === 0) {
   die('@vibeguard/rules exported no `allRules` array. Nothing here can be generated without it.');
 }
 if (!fixers || typeof fixers !== 'object') {
   die('@vibeguard/remediation-engine exported no `fixers` registry.');
+}
+
+const { tag: releaseTag, ids: releasedIds } = releaseGate();
+
+// From here down, `allRules` means "the single-file rules that have shipped".
+// Every field still comes from the build - only membership comes from the tag.
+const allRules = builtRules.filter((rule) => releasedIds.has(rule.ruleId));
+const withheldRules = builtRules.filter((rule) => !releasedIds.has(rule.ruleId));
+
+if (allRules.length === 0) {
+  die(
+    `none of the ${builtRules.length} built rules appear at ${releaseTag}. That is either a ` +
+      'parse that stopped matching the sources or a tag from before the rules package ' +
+      'existed; neither is a page worth publishing.',
+  );
 }
 
 const buckets = readBuckets();
@@ -231,7 +330,14 @@ if (unmapped.size > 0) {
 
 // ── Group ──────────────────────────────────────────────────────────────────
 const safetyOf = new Map();
-for (const [ruleId, fixer] of Object.entries(fixers)) {
+// A fixer for a rule that has not shipped yet is withheld with its rule rather
+// than counted: the auto-fix number under the badge has to describe the same
+// product the rule list does. It is dropped before assertion D so that an
+// unreleased pair does not read as a dangling fixer.
+const shippedFixers = Object.fromEntries(
+  Object.entries(fixers).filter(([ruleId]) => releasedIds.has(ruleId)),
+);
+for (const [ruleId, fixer] of Object.entries(shippedFixers)) {
   // Assertion D. A fixer whose rule no longer exists inflates the auto-fix
   // count with a badge that can never be shown next to anything.
   if (!seen.has(ruleId)) {
@@ -329,6 +435,20 @@ if (crossFileRules.length === 0) {
   die('@vibeguard/analysis-graph exported an empty crossFileRules array; /rules would silently list none');
 }
 
+// The same release gate as the single-file set. These are listed on the same
+// page, under a sentence that says every rule VibeGuard ships, so a cross-file
+// rule merged after the tag would make that sentence false in the same way.
+const withheldCrossFile = crossFileRules.filter((rule) => !releasedIds.has(rule.ruleId));
+crossFileRules = crossFileRules.filter((rule) => releasedIds.has(rule.ruleId));
+
+if (crossFileRules.length === 0) {
+  die(
+    `all ${withheldCrossFile.length} cross-file rule(s) are absent from ${releaseTag}. The page ` +
+      'renders a section for them unconditionally, so publishing would leave a heading over ' +
+      'an empty list.',
+  );
+}
+
 const exportedCrossFile = crossFileRules
   .map((rule) => ({
     ...exportRule(rule),
@@ -339,8 +459,38 @@ const exportedCrossFile = crossFileRules
   }))
   .sort(byId);
 
-const fixerEntries = Object.values(fixers);
+// Assertion E. Every ID the tag declares has to exist in the build. The parse
+// above answers "which IDs shipped" from source text, and the failure that
+// would matter is that parse drifting away from the registry it filters: an ID
+// here the build has never heard of means the two no longer agree, and the page
+// would silently lose rules that did ship.
+const builtIds = new Set(
+  [...builtRules, ...withheldCrossFile, ...crossFileRules].map((r) => r.ruleId),
+);
+const unknownToBuild = [...releasedIds].filter((id) => !builtIds.has(id)).sort();
+if (unknownToBuild.length > 0) {
+  die(
+    `${unknownToBuild.length} rule ID(s) parsed out of ${releaseTag} are not in the built ` +
+      `registries: ${unknownToBuild.join(', ')}.` +
+      '\n  Either a shipped rule was deleted from the working tree, or the ID spelling this' +
+      '\n  generator parses no longer matches the sources it parses.',
+  );
+}
+
+const fixerEntries = Object.values(shippedFixers);
 const payload = {
+  // Which release this file is a description of.
+  //
+  // It is recorded rather than implied because the answer is the one thing a
+  // reader of this file cannot recompute from it: every other field is a fact
+  // about rules, and this is a fact about WHEN. `site-copy-lint.mjs`'s R4
+  // resolves the newest tag independently and refuses when the two disagree,
+  // which is how "the generated data is stale" becomes a named failure instead
+  // of a page that is merely a release behind and looks completely normal. The
+  // stale direction is the likely one: this file is git-ignored and generated,
+  // so a tree that has not re-run the generators since the last release is the
+  // ordinary state of every developer's checkout.
+  releaseTag,
   totals: {
     rules: allRules.length,
     crossFileRules: exportedCrossFile.length,
@@ -360,5 +510,13 @@ process.stdout.write(
   `site-export-rules: ${payload.totals.rules} rules in ${exported.length} buckets ` +
     `(${exported.map((b) => `${b.id}=${b.count}`).join(' ')}), ` +
     `${payload.totals.fixers} fixers of which ${payload.totals.safeFixers} safe ` +
-    '-> site/src/data/rules.json\n',
+    `-- as of ${releaseTag}` +
+    (withheldRules.length + withheldCrossFile.length > 0
+      ? `, withholding ${withheldRules.length + withheldCrossFile.length} unreleased ` +
+        `(${[...withheldRules, ...withheldCrossFile]
+          .map((r) => r.ruleId)
+          .sort()
+          .join(' ')})`
+      : '') +
+    ` -> ${outLabel()}\n`,
 );

@@ -2,7 +2,10 @@ import {
   emptySummary,
   summarize,
   compareSeverity,
+  isCompileLossEvidence,
   isSecurityJudgementSeverity,
+  type CompileLossEvidence,
+  type CompileLossEvidenceRejection,
   type Finding,
   type RuleError,
   type ScanDegradation,
@@ -118,7 +121,8 @@ import {
  * is opt-in, the core path never imports it, and it reports its own axis as
  * `engineVersions['analysis-graph']`.
  *
- * ★ That axis reads `0.3.0-beta.4` as of tool 0.3.6 (it moved for #35, which
+ * ★ That axis reads `0.3.0-beta.4` as of tool 0.3.7, unchanged since tool 0.3.6
+ * because nothing under `packages/analysis-graph` moved in between (it moved for #35, which
  * changed what `VG-SMELL-021` counts; again for #41, which stopped the
  * type-erasure filter depending on a defect in how the indexer records exports;
  * and again for the file-route conventions that let `VG-SMELL-013` reach its
@@ -211,8 +215,49 @@ import {
  * meaning changed, and `D4` in the list above ("`confidenceAudit` on findings —
  * values unchanged, schema not") is the precedent that a schema change alone
  * justifies moving this constant.
+ *
+ * 0.3.4 (2026-12-07, shipped in tool 0.3.7) is NOT additive, for the second time
+ * after 0.3.1: two existing rules match more than they did, alongside four new
+ * ones. Every change moves in ONE direction — more findings, never fewer.
+ * Measured by running the 0.3.6 build and this build over the same tree
+ * (`samples/`, `packages/`, `apps/`, `extensions/`, `scripts/`, `bench/`,
+ * `site/src/` and `compiler/eval/ai-generated/`): 0 findings removed, and 0
+ * findings present in both whose severity or confidence moved.
+ *
+ * More findings, from rules that already existed:
+ *   - `VG-SEC-003` began with `\b`, and `_` is a word character, so no boundary
+ *     ever existed between a prefix and the keyword: `API_KEY` was reported and
+ *     `OPENAI_API_KEY`, `MY_API_KEY`, `STRIPE_SECRET` and `DB_PASSWORD` were not.
+ *     Its literal class also excluded the punctuation that makes a password
+ *     strong. Both widened.
+ *   - `VG-MEM-006` gains a second-tier vocabulary (`sk`, `pin`, `seed`,
+ *     `seed_phrase`, `premaster`), each with sibling words that veto it and each
+ *     reported at confidence `low`, and now sees a cast (`memset((void *)password,
+ *     …)`) at the rule's own confidence. On `compiler/eval/ai-generated` it adds
+ *     165 findings and removes none (333 → 498 for that directory, every rule).
+ *
+ * New rules: `VG-AUTH-009` (an authorization check inside a development-only
+ * branch), `VG-AUTH-010` (`console.assert` as a guard), `VG-AUTH-011` (Python
+ * `assert` as a guard) and `VG-SEC-005` (a model-provider key recognised by
+ * shape). None of them fires in the four pinned corpus pairs, which are
+ * identical to 0.3.3; they are measured on the new `samples/build-fragile` pair
+ * (9 findings where 0.3.3 gave 0; the safe side 0 on both).
+ *
+ * Schema, which alone would have moved this constant (`D4` again):
+ * `ScanResponse` gains `unexamined`, `protectionClaims`, `afterBuild` and
+ * `compileLossEvidenceRejections`, and `Finding` gains the consumer-supplied
+ * `compileLossEvidence`.
+ *
+ * ★ This bump is LATE, and that is recorded rather than smoothed over. The rule
+ * changes reached main on 2026-08-23 and 2026-08-30, and this constant stayed at
+ * 0.3.3 until the release close-out on 2026-12-07 — so for three months a build
+ * from main announced the same engine as the shipped 0.3.6 while running four
+ * more rules. No published artefact carried that false claim, because nothing
+ * was released in between. The commit that added `compileLossEvidence` was right
+ * that IT moved no verdict; the rules before it had, and nothing asks whether
+ * this constant is still true when a rule changes without a release.
  */
-export const ENGINE_VERSION = '0.3.3';
+export const ENGINE_VERSION = '0.3.4';
 
 let counter = 0;
 function findingId(): string {
@@ -696,6 +741,60 @@ export class Analyzer {
     // so a directory walk handing the same array to every file indexes it once.
     const declared = buildDeclaredPackageIndex(request.declaredPackages ?? this.declaredPackages);
 
+    // `compileLossEvidence` (adopted 2026-09-12; spec in
+    // `compiler/eval/actuarial/README.md`, section "Product side"). Validated
+    // ONCE here rather than per match, for the same reason `declared` is built
+    // once: the supplied map is a pure function of the request, and re-checking
+    // it inside the loop would report the same rejection once per finding.
+    //
+    // The analyser does nothing to these values but carry them. It does not
+    // derive them — it cannot: a `RuleContext` is text and a path, and neither
+    // the vendor nor the optimisation level is knowable from it. It does not
+    // default them, does not repair them, and does not compute anything from
+    // `num` and `den`.
+    //
+    // Placed AFTER the empty-content early return, like every other channel in
+    // this method. A request with no content produces no findings, so there is
+    // nothing a cell could have annotated; the cost is that a producer who
+    // supplies a malformed cell alongside empty content hears nothing back.
+    const compileLoss = new Map<string, CompileLossEvidence>();
+    const compileLossRejections: CompileLossEvidenceRejection[] = [];
+    if (request.compileLossEvidence) {
+      for (const [ruleId, supplied] of Object.entries(request.compileLossEvidence)) {
+        if (isCompileLossEvidence(supplied)) {
+          compileLoss.set(ruleId, supplied);
+          continue;
+        }
+        // Dropped, and said out loud. A malformed cell is a bug in the code
+        // that built the request, and this response is the only place its
+        // author can find out about it.
+        compileLossRejections.push({
+          ruleId,
+          detail:
+            `compileLossEvidence supplied for ${ruleId} was dropped: it is not two integers ` +
+            'with a positive denominator no smaller than the numerator, plus a non-empty ' +
+            'corpusId, vendor and optLevel. Findings for this rule are reported without it.',
+        });
+      }
+      // A well-formed cell keyed to a rule this engine did not load reaches no
+      // finding and, until 2026-09-12, said nothing either: a typo in the
+      // ruleId was indistinguishable from a rule that simply did not fire. The
+      // engine cannot know whether the consumer meant a rule it has, so it
+      // reports rather than guesses, and it does not treat this as a reason to
+      // drop the value — a rule set that grows later is a normal thing.
+      const known = new Set(baseRules.map((r) => r.ruleId));
+      for (const ruleId of compileLoss.keys()) {
+        if (known.has(ruleId)) continue;
+        compileLossRejections.push({
+          ruleId,
+          detail:
+            `compileLossEvidence was supplied for ${ruleId}, which is not a rule this engine ` +
+            'loaded, so no finding can carry it. Check the id against the rule set, or ignore ' +
+            'this if the rule is disabled in this configuration on purpose.',
+        });
+      }
+    }
+
     // D2 — the normalization pre-pass. `ctx` deliberately keeps the ORIGINAL
     // content: rules run over both, and the results are unioned (see
     // canonicalizer.ts for why replacing the content would be unsound). When
@@ -959,6 +1058,14 @@ export class Analyzer {
           // Same conditional-spread contract: the key's absence means nothing
           // tried to suppress this finding, so it must not be present-but-false.
           ...(suppression.overridden ? { suppressionOverridden: suppression.overridden } : {}),
+          // Copied, never derived. Same conditional-spread contract again, and
+          // here it carries the most weight of the three: a finding with no
+          // supplied cell is the NORMAL case, so the key must be absent rather
+          // than present-and-undefined, and `'compileLossEvidence' in finding`
+          // has to keep meaning "a consumer counted a corpus for this rule".
+          ...(compileLoss.has(rule.ruleId)
+            ? { compileLossEvidence: compileLoss.get(rule.ruleId)! }
+            : {}),
           category: rule.category,
           language,
           filePath: request.filePath,
@@ -1002,6 +1109,12 @@ export class Analyzer {
       ...(ruleErrors.length ? { ruleErrors } : {}),
       ...(degradations.length ? { degradations } : {}),
       ...(suppressionTally.size ? { suppressions: collectSuppressions(suppressionTally) } : {}),
+      // Present only when a supplied cell was rejected, so a scan that supplies
+      // nothing — every Chrome scan, every snippet scan — is byte-identical to
+      // what it produced before this field existed.
+      ...(compileLossRejections.length
+        ? { compileLossEvidenceRejections: compileLossRejections }
+        : {}),
       // PRESENT WHENEVER THE VETO RAN — including when it removed nothing, in
       // which case this is an empty array.
       //

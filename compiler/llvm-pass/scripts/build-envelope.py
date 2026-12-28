@@ -125,6 +125,14 @@ def handshake_of(kv, rec):
         h["afterPassObservations"] = None
     h["digestVerified"] = recompute_digest(rec) == rec.get("evidenceDigest")
 
+    # The toolchain's exit code is part of the handshake (2026-12-11). Until then
+    # a record found after a compile or link that exited non-zero was graded like
+    # any other. It could not be wrong in the envelope as measured -- no cell had
+    # both -- but it became reachable when the observer started rewriting its
+    # record after every pass of the -O0 ThinLTO backend (IrCheckpoints.cpp,
+    # recordPostOptAtPass): a link that dies part way leaves a well-formed record
+    # of an earlier pass. A record from a run that did not finish is not a reading
+    # of the build, so the cell is labelled by its rc like one that wrote nothing.
     h["ok"] = bool(
         h["component"] == COMPONENT
         and h["schemaVersion"] == SCHEMA
@@ -132,15 +140,30 @@ def handshake_of(kv, rec):
         and h["afterPassObservations"] is not None
         and h["afterPassObservations"] > 0
         and h["moduleId"]
+        and kv.get("rc", "3") == "0"
     )
     # A link-stage cell that reports a compile-stage module identifier is
     # reporting the pre-link reading under a backend label. The bitcode for
     # these cells is compiled without the plugin so that cannot happen by
     # accident, but the check is cheap and the false attribution it prevents is
     # the one this axis exists to avoid.
-    if h["ok"] and h["stage"] == "link" and h["moduleId"] != "ld-temp.o":
-        h["ok"] = False
-        h["stageMismatch"] = h["moduleId"]
+    #
+    # Which identifier a backend module carries depends on the LTO mode, and the
+    # rule is written per mode rather than loosened (2026-12-07, the first day the
+    # observer reached the backend at all): full LTO merges every module into one
+    # called ld-temp.o; a ThinLTO backend keeps one module per input and names it
+    # after the bitcode OBJECT (target.o), never after the source (target.c). A
+    # compile-stage record names the source, so both rules still refuse it.
+    if h["ok"] and h["stage"] == "link":
+        lto = kv.get("lto", "")
+        if lto == "thin-backend":
+            src = (kv.get("source") or "").rsplit("/", 1)[-1]
+            expected = (src[:-2] + ".o") if src.endswith(".c") else None
+        else:
+            expected = "ld-temp.o"
+        if expected is None or h["moduleId"] != expected:
+            h["ok"] = False
+            h["stageMismatch"] = h["moduleId"]
     return h
 
 
